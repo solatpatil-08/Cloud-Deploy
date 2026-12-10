@@ -1,0 +1,67 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ECRAuthToken",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:GetAuthorizationToken"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ECRPullApplicationImage",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:GetDownloadUrlForLayer",
+        "ecr:BatchGetImage"
+      ],
+      "Resource": "arn:aws:ecr:<AWS_REGION>:<AWS_ACCOUNT_ID>:repository/<ECR_REPOSITORY>"
+    },
+    {
+      "Sid": "SSMParameterStoreReadProdSecrets",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:GetParameters"
+      ],
+      "Resource": [
+        "arn:aws:ssm:<AWS_REGION>:<AWS_ACCOUNT_ID>:parameter/clouddeploy/prod/DB_PASSWORD",
+        "arn:aws:ssm:<AWS_REGION>:<AWS_ACCOUNT_ID>:parameter/clouddeploy/prod/JWT_SECRET",
+        "arn:aws:ssm:<AWS_REGION>:<AWS_ACCOUNT_ID>:parameter/clouddeploy/prod/GRAFANA_ADMIN_PASSWORD"
+      ]
+    },
+    {
+      "Sid": "KMSDecryptSSMSecureStrings",
+      "Effect": "Allow",
+      "Action": [
+        "kms:Decrypt"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:ViaService": "ssm.<AWS_REGION>.amazonaws.com",
+          "kms:CallerAccount": "<AWS_ACCOUNT_ID>"
+        }
+      }
+    },
+    {
+      "Sid": "CloudWatchLogsWriteServiceStreams",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents",
+        "logs:DescribeLogStreams"
+      ],
+      "Resource": [
+        "arn:aws:logs:<AWS_LOGS_REGION>:<AWS_ACCOUNT_ID>:log-group:/clouddeploy/api",
+        "arn:aws:logs:<AWS_LOGS_REGION>:<AWS_ACCOUNT_ID>:log-group:/clouddeploy/api:*",
+        "arn:aws:logs:<AWS_LOGS_REGION>:<AWS_ACCOUNT_ID>:log-group:/clouddeploy/nginx",
+        "arn:aws:logs:<AWS_LOGS_REGION>:<AWS_ACCOUNT_ID>:log-group:/clouddeploy/nginx:*",
+        "arn:aws:logs:<AWS_LOGS_REGION>:<AWS_ACCOUNT_ID>:log-group:/clouddeploy/postgres",
+        "arn:aws:logs:<AWS_LOGS_REGION>:<AWS_ACCOUNT_ID>:log-group:/clouddeploy/postgres:*"
+      ]
+    }
+  ]
+}
