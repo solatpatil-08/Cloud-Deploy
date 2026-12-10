@@ -1,15 +1,15 @@
 # CloudDeploy – AWS-Based Containerized Application Deployment with CI/CD
 
-CloudDeploy is an industry-grade deployment platform featuring a containerized Spring Boot 3 / Java 21 REST API deployed to AWS EC2 via an automated GitHub Actions CI/CD pipeline with zero-SSH (AWS Systems Manager) and observability integration.
+CloudDeploy is an industry-grade deployment platform featuring a containerized Spring Boot 4 / Java 21 REST API deployed to AWS EC2 with zero-SSH (AWS Systems Manager) administration and full observability integration.
 
 ---
 
 ## 🛠️ Technology Stack
 * **Language & Runtime:** Java 21 LTS
-* **Framework:** Spring Boot 3.4.2 (Jakarta EE 10 baseline)
+* **Framework:** Spring Boot 4.2.0 (Spring Framework 7.1, Jakarta EE 11, Jackson 3)
 * **Build Tool:** Maven
-* **Database & Migrations:** PostgreSQL 16, Flyway
-* **Security:** Spring Security 6, JWT Authentication (HMAC-SHA256 via JJWT 0.12), BCrypt
+* **Database & Migrations:** PostgreSQL 16, Flyway (`spring-boot-starter-flyway`)
+* **Security:** Spring Security 7.2, JWT Authentication (HMAC-SHA256 via JJWT 0.12), BCrypt
 * **Reverse Proxy:** Nginx 1.27 (Rate limiting, security headers, SSL-ready)
 * **Containerization:** Docker (Multi-stage build, non-root user), Docker Compose
 * **Observability:** Prometheus 2.53, Grafana 11.1, Node Exporter, Micrometer, Structured JSON Logback
@@ -78,8 +78,9 @@ CloudDeploy is an industry-grade deployment platform featuring a containerized S
 git clone https://github.com/solatpatil-08/Cloud-Deploy.git
 cd Cloud-Deploy
 
-# 2. Setup environment variables
+# 2. Setup environment variables (never commit .env!)
 cp .env.example .env
+# Populate DB_PASSWORD, JWT_SECRET, GRAFANA_ADMIN_PASSWORD, AWS_REGION, AWS_LOGS_REGION in .env
 
 # 3. Start containers
 docker compose up -d
@@ -90,5 +91,5 @@ bash scripts/generate-traffic.sh 15        # Linux/macOS
 
 # 5. Access Grafana Dashboards
 # URL: http://localhost:3000
-# User: admin | Pass: ChangeThisGrafanaPassword2026!
+# Credentials: GRAFANA_ADMIN_USER / GRAFANA_ADMIN_PASSWORD from your .env
 ```

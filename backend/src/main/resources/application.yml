@@ -33,8 +33,8 @@ spring:
 # JWT Security Configuration
 app:
   jwt:
-    # 256-bit+ secure default for local testing, overridden in production by JWT_SECRET env var
-    secret: ${JWT_SECRET:404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}
+    # Must be provided via JWT_SECRET env var (or dev/test profile configuration)
+    secret: ${JWT_SECRET}
     expiration-ms: ${JWT_EXPIRATION_MS:86400000} # 24 Hours
 
 # Actuator & Observability Configuration

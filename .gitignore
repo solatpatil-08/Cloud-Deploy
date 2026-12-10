@@ -36,6 +36,10 @@ out/
 .env
 .env.*
 !.env.example
+!.env.prod.example
+.current_version
+.previous_version
+.release_ref
 *.pem
 *.key
 

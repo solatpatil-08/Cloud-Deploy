@@ -11,7 +11,7 @@ services:
     environment:
       POSTGRES_DB: "${DB_NAME:-clouddeploy_db}"
       POSTGRES_USER: "${DB_USERNAME:-clouddeploy_user}"
-      POSTGRES_PASSWORD: "${DB_PASSWORD:-ChangeThisToAStrongSecurePassword123!}"
+      POSTGRES_PASSWORD: "${DB_PASSWORD:?Error: Set DB_PASSWORD in .env}"
       PGDATA: /var/lib/postgresql/data/pgdata
     volumes:
       - postgres_data:/var/lib/postgresql/data
@@ -37,8 +37,8 @@ services:
       SPRING_PROFILES_ACTIVE: "${SPRING_PROFILES_ACTIVE:-prod}"
       DB_URL: "jdbc:postgresql://postgres:5432/${DB_NAME:-clouddeploy_db}"
       DB_USERNAME: "${DB_USERNAME:-clouddeploy_user}"
-      DB_PASSWORD: "${DB_PASSWORD:-ChangeThisToAStrongSecurePassword123!}"
-      JWT_SECRET: "${JWT_SECRET:-404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}"
+      DB_PASSWORD: "${DB_PASSWORD:?Error: Set DB_PASSWORD in .env}"
+      JWT_SECRET: "${JWT_SECRET:?Error: Set JWT_SECRET in .env}"
       JWT_EXPIRATION_MS: "${JWT_EXPIRATION_MS:-86400000}"
       PORT: 8080
     depends_on:
@@ -120,7 +120,7 @@ services:
     restart: unless-stopped
     environment:
       - "GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}"
-      - "GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-AdminSecurePass2026!}"
+      - "GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?Error: Set GRAFANA_ADMIN_PASSWORD in .env}"
       - GF_USERS_ALLOW_SIGN_UP=false
       - GF_PANELS_ENABLE_ALPHA=true
     volumes:
