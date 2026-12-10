@@ -1,0 +1,299 @@
+name: CloudDeploy CI/CD Pipeline
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      deploy_to_production:
+        description: "Deploy built and tested image to EC2 production after CI passes"
+        required: false
+        type: boolean
+        default: true
+
+# Least-privilege default permissions across the workflow
+permissions:
+  contents: read
+
+env:
+  JAVA_VERSION: "21"
+  BACKEND_POM: "backend/pom.xml"
+
+jobs:
+  # ============================================================================
+  # JOB 1: Continuous Integration (Build, Unit Tests, Integration Tests, Docker)
+  # ============================================================================
+  ci:
+    name: Build, Test & Package Image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency:
+      group: ci-${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+    outputs:
+      image_tag: ${{ github.sha }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21 (Eclipse Temurin) with Maven cache
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: "maven"
+          cache-dependency-path: ${{ env.BACKEND_POM }}
+
+      - name: Build application
+        run: mvn clean test-compile -B -f "${{ env.BACKEND_POM }}"
+
+      - name: Run unit tests
+        run: mvn test -B -Dtest="JwtTokenProviderTest,AuthServiceTest,TaskServiceTest" -f "${{ env.BACKEND_POM }}"
+
+      - name: Run integration tests & Maven verify
+        run: mvn verify -B -Dtest="CloudDeployApplicationIntegrationTest" -f "${{ env.BACKEND_POM }}"
+
+      - name: Package production JAR
+        run: mvn package -DskipTests -B -f "${{ env.BACKEND_POM }}"
+
+      - name: Upload Surefire test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: maven-test-reports-${{ github.sha }}
+          path: backend/target/surefire-reports/*.xml
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image with immutable SHA tag (no push on PR)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: false
+          load: true
+          tags: |
+            clouddeploy-task-api:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Verify Docker image artifact locally
+        run: |
+          docker image inspect "clouddeploy-task-api:${{ github.sha }}" >/dev/null
+          docker images "clouddeploy-task-api:${{ github.sha }}"
+
+      - name: Export tested Docker image for main branch deployment
+        if: >-
+          github.event_name != 'pull_request' &&
+          github.ref == 'refs/heads/main' &&
+          (github.event_name != 'workflow_dispatch' || inputs.deploy_to_production != false)
+        run: |
+          mkdir -p /tmp/docker-artifact
+          docker save -o /tmp/docker-artifact/clouddeploy-task-api.tar "clouddeploy-task-api:${{ github.sha }}"
+
+      - name: Upload tested Docker image artifact
+        if: >-
+          github.event_name != 'pull_request' &&
+          github.ref == 'refs/heads/main' &&
+          (github.event_name != 'workflow_dispatch' || inputs.deploy_to_production != false)
+        uses: actions/upload-artifact@v4
+        with:
+          name: tested-docker-image-${{ github.sha }}
+          path: /tmp/docker-artifact/clouddeploy-task-api.tar
+          retention-days: 1
+
+  # ============================================================================
+  # JOB 2: Continuous Deployment (OIDC -> ECR Push -> SSM EC2 Rollout)
+  # ============================================================================
+  deploy:
+    name: Push to ECR & Deploy via AWS SSM
+    runs-on: ubuntu-latest
+    needs: [ci]
+    if: >-
+      success() &&
+      github.event_name != 'pull_request' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_dispatch' || inputs.deploy_to_production != false)
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+
+    steps:
+      - name: Validate required GitHub deployment variables
+        run: |
+          MISSING=0
+          for var_name in AWS_REGION AWS_ACCOUNT_ID AWS_ROLE_ARN ECR_REPOSITORY EC2_INSTANCE_ID; do
+            val=""
+            case "$var_name" in
+              AWS_REGION) val="${{ vars.AWS_REGION }}" ;;
+              AWS_ACCOUNT_ID) val="${{ vars.AWS_ACCOUNT_ID }}" ;;
+              AWS_ROLE_ARN) val="${{ vars.AWS_ROLE_ARN }}" ;;
+              ECR_REPOSITORY) val="${{ vars.ECR_REPOSITORY }}" ;;
+              EC2_INSTANCE_ID) val="${{ vars.EC2_INSTANCE_ID }}" ;;
+            esac
+            if [ -z "$val" ]; then
+              echo "::error::Missing required GitHub repository/environment variable: ${var_name}"
+              MISSING=1
+            fi
+          done
+          if [ "$MISSING" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Download tested Docker image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: tested-docker-image-${{ github.sha }}
+          path: /tmp/docker-artifact
+
+      - name: Load tested Docker image
+        run: |
+          docker load -i /tmp/docker-artifact/clouddeploy-task-api.tar
+          rm -f /tmp/docker-artifact/clouddeploy-task-api.tar
+
+      - name: Configure AWS credentials via GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          role-session-name: GitHubActions-CloudDeploy-${{ github.run_id }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Tag and push immutable image to Amazon ECR & capture digest
+        id: push-ecr
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          FULL_IMAGE="${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
+          docker tag "clouddeploy-task-api:${IMAGE_TAG}" "${FULL_IMAGE}"
+          docker push "${FULL_IMAGE}"
+
+          IMAGE_DIGEST=$(aws ecr describe-images \
+            --region "${{ vars.AWS_REGION }}" \
+            --repository-name "${ECR_REPOSITORY}" \
+            --image-ids "imageTag=${IMAGE_TAG}" \
+            --query "imageDetails[0].imageDigest" \
+            --output text)
+
+          if [ -z "${IMAGE_DIGEST}" ] || [ "${IMAGE_DIGEST}" = "None" ]; then
+            echo "::error::Failed to verify pushed ECR image digest for tag ${IMAGE_TAG}"
+            exit 1
+          fi
+
+          echo "image_uri=${FULL_IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "image_digest=${IMAGE_DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "Pushed immutable image ${FULL_IMAGE} (${IMAGE_DIGEST})"
+
+      - name: Trigger EC2 deployment via AWS Systems Manager Run Command
+        id: ssm-deploy
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          AWS_LOGS_REGION: ${{ vars.AWS_LOGS_REGION || vars.AWS_REGION }}
+          ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+          EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          # Build SSM shell script commands cleanly in JSON using jq
+          COMMANDS_JSON=$(jq -n \
+            --arg repo "$GITHUB_REPOSITORY" \
+            --arg sha "$COMMIT_SHA" \
+            --arg region "$AWS_REGION" \
+            --arg logs_region "$AWS_LOGS_REGION" \
+            --arg ecr_repo "$ECR_REPOSITORY" \
+            '{
+              commands: [
+                "set -euo pipefail",
+                "mkdir -p /opt/clouddeploy/scripts /opt/clouddeploy/logs",
+                "curl -fsSL \"https://raw.githubusercontent.com/\($repo)/\($sha)/scripts/sync-release-assets.sh\" -o /opt/clouddeploy/scripts/sync-release-assets.sh",
+                "chmod 750 /opt/clouddeploy/scripts/sync-release-assets.sh",
+                "DEPLOY_DIR=/opt/clouddeploy GITHUB_REPO=\"\($repo)\" bash /opt/clouddeploy/scripts/sync-release-assets.sh \"\($sha)\"",
+                "DEPLOY_DIR=/opt/clouddeploy AWS_REGION=\"\($region)\" AWS_LOGS_REGION=\"\($logs_region)\" ECR_REPOSITORY=\"\($ecr_repo)\" bash /opt/clouddeploy/scripts/fetch-ssm-secrets.sh",
+                "DEPLOY_DIR=/opt/clouddeploy bash /opt/clouddeploy/scripts/deploy.sh \"\($sha)\""
+              ]
+            }')
+
+          COMMAND_ID=$(aws ssm send-command \
+            --region "$AWS_REGION" \
+            --instance-ids "$EC2_INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --comment "CloudDeploy CI/CD rollout for commit ${COMMIT_SHA}" \
+            --timeout-seconds 600 \
+            --parameters "$COMMANDS_JSON" \
+            --query "Command.CommandId" \
+            --output text)
+
+          echo "command_id=${COMMAND_ID}" >> "$GITHUB_OUTPUT"
+          echo "Triggered SSM Run Command ID: ${COMMAND_ID}"
+
+          # Wait for command completion (disable pipefail exit on Failed status so status & logs are always fetched)
+          set +e
+          aws ssm wait command-executed \
+            --region "$AWS_REGION" \
+            --command-id "$COMMAND_ID" \
+            --instance-id "$EC2_INSTANCE_ID"
+          WAIT_RC=$?
+          set -e
+
+          INVOCATION_JSON=$(aws ssm get-command-invocation \
+            --region "$AWS_REGION" \
+            --command-id "$COMMAND_ID" \
+            --instance-id "$EC2_INSTANCE_ID" \
+            --output json)
+
+          SSM_STATUS=$(echo "$INVOCATION_JSON" | jq -r '.Status')
+          SSM_RESPONSE_CODE=$(echo "$INVOCATION_JSON" | jq -r '.ResponseCode')
+          SSM_STDOUT=$(echo "$INVOCATION_JSON" | jq -r '.StandardOutputContent // ""')
+          SSM_STDERR=$(echo "$INVOCATION_JSON" | jq -r '.StandardErrorContent // ""')
+
+          echo "ssm_status=${SSM_STATUS}" >> "$GITHUB_OUTPUT"
+          echo "ssm_response_code=${SSM_RESPONSE_CODE}" >> "$GITHUB_OUTPUT"
+
+          echo "=== SSM Command Output (${SSM_STATUS}, exit=${SSM_RESPONSE_CODE}) ==="
+          echo "$SSM_STDOUT"
+          if [ -n "$SSM_STDERR" ]; then
+            echo "=== SSM Command Stderr ==="
+            echo "$SSM_STDERR"
+          fi
+
+          if [ "$SSM_STATUS" != "Success" ] || [ "$WAIT_RC" -ne 0 ]; then
+            echo "::error::SSM deployment failed with status '${SSM_STATUS}' (exit code ${SSM_RESPONSE_CODE}). Check rollback status in output above."
+            exit 1
+          fi
+
+      - name: Publish deployment summary
+        if: always()
+        run: |
+          {
+            echo "## CloudDeploy Production Deployment Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "| :--- | :--- |"
+            echo "| **Commit SHA (Image Tag)** | \`${{ github.sha }}\` |"
+            echo "| **ECR Image URI** | \`${{ steps.push-ecr.outputs.image_uri }}\` |"
+            echo "| **ECR Image Digest** | \`${{ steps.push-ecr.outputs.image_digest }}\` |"
+            echo "| **AWS Region** | \`${{ vars.AWS_REGION }}\` |"
+            echo "| **EC2 Instance ID** | \`${{ vars.EC2_INSTANCE_ID }}\` |"
+            echo "| **SSM Command ID** | \`${{ steps.ssm-deploy.outputs.command_id }}\` |"
+            echo "| **SSM Status** | \`${{ steps.ssm-deploy.outputs.ssm_status || 'Not Executed' }}\` |"
+            echo "| **Deployment Outcome** | \`${{ job.status }}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
