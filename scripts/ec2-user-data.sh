@@ -12,7 +12,16 @@ exec > >(tee /var/log/user-data.log) 2>&1
 
 set -euo pipefail
 
-AWS_REGION="${AWS_REGION:-ap-south-1}"
+AWS_REGION="${AWS_REGION:-}"
+if [ -z "$AWS_REGION" ]; then
+    IMDS_TOKEN=$(curl -sf -m 2 -X PUT "http://169.254.169.254/latest/api/token" \
+        -H "X-aws-ec2-metadata-token-ttl-seconds: 60" 2>/dev/null || true)
+    if [ -n "$IMDS_TOKEN" ]; then
+        AWS_REGION=$(curl -sf -m 2 -H "X-aws-ec2-metadata-token: ${IMDS_TOKEN}" \
+            "http://169.254.169.254/latest/meta-data/placement/region" 2>/dev/null || true)
+    fi
+fi
+AWS_REGION="${AWS_REGION:-unresolved}"
 COMPOSE_VERSION="v2.32.4"
 COMPOSE_SHA256="ed1917fb54db184192ea9d0717bcd59e3662ea79db48bff36d3475516c480a6b"
 

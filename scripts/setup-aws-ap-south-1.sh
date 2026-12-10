@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # CloudDeploy - Complete AWS Infrastructure Provisioning Script
-# Target Region:  ap-south-1 (Mumbai)
+# Target Region:  Configurable via AWS_REGION (or active AWS CLI profile)
 #
 # Services Provisioned:
 # 1. Amazon ECR:        Private Repository 'clouddeploy-task-api' with scan on push
@@ -16,7 +16,11 @@
 
 set -euo pipefail
 
-AWS_REGION="${AWS_REGION:-ap-south-1}"
+AWS_REGION="${AWS_REGION:-$(aws configure get region 2>/dev/null || true)}"
+if [ -z "$AWS_REGION" ]; then
+    echo "Error: AWS_REGION must be set or configured in AWS CLI profile." >&2
+    exit 1
+fi
 ROLE_NAME="${ROLE_NAME:-CloudDeploy-EC2-Role}"
 INSTANCE_PROFILE_NAME="${INSTANCE_PROFILE_NAME:-CloudDeploy-EC2-InstanceProfile}"
 POLICY_NAME="${POLICY_NAME:-CloudDeploy-EC2-Policy}"
@@ -31,7 +35,7 @@ RED='\033[0;31m'
 NC='\033[0m'
 
 echo -e "${CYAN}================================================================================${NC}"
-echo -e "${CYAN}       CloudDeploy AWS Infrastructure Setup - Region: ${AWS_REGION} (Mumbai)       ${NC}"
+echo -e "${CYAN}       CloudDeploy AWS Infrastructure Setup - Region: ${AWS_REGION}               ${NC}"
 echo -e "${CYAN}================================================================================${NC}"
 
 # Detect AWS Account ID
@@ -372,5 +376,5 @@ aws ssm describe-parameters \
     --output table
 
 echo -e "\n${GREEN}================================================================================${NC}"
-echo -e "${GREEN}   AWS Infrastructure setup and validation complete for ap-south-1 (Mumbai)!    ${NC}"
+echo -e "${GREEN}   AWS Infrastructure setup and validation complete for ${AWS_REGION}!            ${NC}"
 echo -e "${GREEN}================================================================================${NC}"

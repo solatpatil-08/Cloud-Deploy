@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # CloudDeploy AWS Infrastructure Setup Script
-# Region:     ap-southeast-2 (Sydney)
-# Account:    245908834556
+# Region:     Configurable via AWS_REGION (or active AWS CLI profile)
+# Account:    Resolved dynamically via STS (or AWS_ACCOUNT_ID env var)
 #
 # Tasks:
 # 1. Create CloudWatch Log Groups with 14-day retention (/clouddeploy/api, nginx, postgres)
@@ -16,8 +16,16 @@
 set -euo pipefail
 
 # Configuration
-AWS_REGION="${AWS_REGION:-ap-south-1}"
-AWS_ACCOUNT_ID="${AWS_ACCOUNT_ID:-$(aws sts get-caller-identity --query "Account" --output text 2>/dev/null || echo "245908834556")}"
+AWS_REGION="${AWS_REGION:-$(aws configure get region 2>/dev/null || true)}"
+if [ -z "$AWS_REGION" ]; then
+    echo "Error: AWS_REGION must be set or configured in AWS CLI profile." >&2
+    exit 1
+fi
+AWS_ACCOUNT_ID="${AWS_ACCOUNT_ID:-$(aws sts get-caller-identity --region "$AWS_REGION" --query "Account" --output text 2>/dev/null || true)}"
+if [ -z "$AWS_ACCOUNT_ID" ]; then
+    echo "Error: AWS_ACCOUNT_ID could not be resolved from STS. Set AWS_ACCOUNT_ID or authenticate AWS CLI." >&2
+    exit 1
+fi
 ROLE_NAME="${ROLE_NAME:-CloudDeploy-EC2-Role}"
 POLICY_NAME="${POLICY_NAME:-CloudDeploy-Restricted}"
 RETENTION_DAYS=14
