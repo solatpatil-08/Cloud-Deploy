@@ -1,25 +1,21 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # CloudDeploy - Production Application Deployment Script
-# Automates zero-downtime rolling container updates on AWS EC2.
+# Executes single-container recreate updates via Docker Compose on AWS EC2.
 #
-# Steps:
-# 1. Accepts application image tag parameter
-# 2. Authenticates with Amazon ECR using EC2 instance role
-# 3. Pulls target Docker image
-# 4. Preserves currently deployed tag to .previous_version
-# 5. Updates runtime configuration in .env
-# 6. Runs Docker Compose to recreate the application container
-# 7. Waits for health check verification
-# 8. Verifies service availability via public Nginx gateway
-# 9. Saves deployment metadata and history
-# 10. Automatically triggers rollback if deployment fails
+# Deployment Behavior & Availability Notice:
+# - Recreates the single 'clouddeploy-prod-app' container in place (`up -d --no-deps app`).
+# - Incurs a brief application restart downtime window (typically 15-45s) while
+#   the replacement JVM starts and passes /actuator/health checks.
+# - PostgreSQL persistent volumes (clouddeploy_prod_postgres_data) are NEVER deleted.
+# - Automatically triggers rollback to `.previous_version` if health verification fails.
 # ==============================================================================
 
 set -euo pipefail
 
 DEPLOY_DIR="${DEPLOY_DIR:-/opt/clouddeploy}"
 COMPOSE_FILE="${DEPLOY_DIR}/compose.prod.yaml"
+LOW_MEM_COMPOSE_FILE="${DEPLOY_DIR}/compose.prod.low-mem.yaml"
 ENV_FILE="${DEPLOY_DIR}/.env"
 CURRENT_FILE="${DEPLOY_DIR}/.current_version"
 PREVIOUS_FILE="${DEPLOY_DIR}/.previous_version"
@@ -50,32 +46,64 @@ echo -e "${CYAN}           Target Image Tag: ${IMAGE_TAG}                       
 echo -e "${CYAN}           Timestamp: $(date -u +'%Y-%m-%dT%H:%M:%SZ')                          ${NC}"
 echo -e "${CYAN}================================================================================${NC}"
 
-# Ensure environment file exists
+# Ensure environment file exists (sync from SSM via EC2 instance profile if absent)
 if [ ! -f "$ENV_FILE" ]; then
-    echo -e "${YELLOW}--> ${ENV_FILE} not found. Attempting to synchronize secrets from SSM...${NC}"
+    echo -e "${YELLOW}--> ${ENV_FILE} not found. Synchronizing secrets from AWS SSM...${NC}"
     if [ -f "${DEPLOY_DIR}/scripts/fetch-ssm-secrets.sh" ]; then
         bash "${DEPLOY_DIR}/scripts/fetch-ssm-secrets.sh"
     else
-        echo -e "${RED}Error: ${ENV_FILE} missing and fetch-ssm-secrets.sh not available.${NC}" >&2
+        echo -e "${RED}Error: ${ENV_FILE} missing and fetch-ssm-secrets.sh not found.${NC}" >&2
         exit 1
     fi
 fi
 
-# Load deployment parameters from .env
-AWS_REGION=$(grep -E '^AWS_REGION=' "$ENV_FILE" | cut -d'=' -f2- | tr -d ' "\r\n' || echo "ap-south-1")
-ECR_REGISTRY=$(grep -E '^ECR_REGISTRY=' "$ENV_FILE" | cut -d'=' -f2- | tr -d ' "\r\n' || echo "")
-ECR_REPOSITORY=$(grep -E '^ECR_REPOSITORY=' "$ENV_FILE" | cut -d'=' -f2- | tr -d ' "\r\n' || echo "clouddeploy-task-api")
+# Helper to read non-secret config key from .env
+read_env_var() {
+    local key="$1"
+    grep -E "^${key}=" "$ENV_FILE" | head -n1 | cut -d'=' -f2- | tr -d ' "\r\n' || true
+}
+
+AWS_REGION="${AWS_REGION:-$(read_env_var AWS_REGION)}"
+AWS_LOGS_REGION="${AWS_LOGS_REGION:-$(read_env_var AWS_LOGS_REGION)}"
+AWS_ACCOUNT_ID="${AWS_ACCOUNT_ID:-$(read_env_var AWS_ACCOUNT_ID)}"
+ECR_REPOSITORY="${ECR_REPOSITORY:-$(read_env_var ECR_REPOSITORY)}"
+ECR_REGISTRY="${ECR_REGISTRY:-$(read_env_var ECR_REGISTRY)}"
+COMPOSE_PROFILES="${COMPOSE_PROFILES:-$(read_env_var COMPOSE_PROFILES)}"
+LOW_MEMORY_MODE="${LOW_MEMORY_MODE:-$(read_env_var LOW_MEMORY_MODE)}"
+
+if [ -z "$AWS_REGION" ]; then
+    echo -e "${RED}Error: AWS_REGION must be configured in ${ENV_FILE} or environment.${NC}" >&2
+    exit 1
+fi
+AWS_LOGS_REGION="${AWS_LOGS_REGION:-$AWS_REGION}"
+
+if [ -z "$ECR_REPOSITORY" ]; then
+    echo -e "${RED}Error: ECR_REPOSITORY must be configured in ${ENV_FILE} or environment.${NC}" >&2
+    exit 1
+fi
 
 if [ -z "$ECR_REGISTRY" ]; then
-    echo -e "${RED}Error: ECR_REGISTRY is not defined in ${ENV_FILE}.${NC}" >&2
-    exit 1
+    if [ -n "$AWS_ACCOUNT_ID" ]; then
+        ECR_REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+    else
+        echo -e "${RED}Error: ECR_REGISTRY (or AWS_ACCOUNT_ID) must be configured in ${ENV_FILE}.${NC}" >&2
+        exit 1
+    fi
+fi
+
+export AWS_REGION AWS_LOGS_REGION ECR_REPOSITORY ECR_REGISTRY COMPOSE_PROFILES
+
+COMPOSE_ARGS=(-f "$COMPOSE_FILE")
+if [ "${LOW_MEMORY_MODE:-false}" = "true" ] && [ -f "$LOW_MEM_COMPOSE_FILE" ]; then
+    echo -e "${CYAN}--> Low-memory profile enabled: layering compose.prod.low-mem.yaml${NC}"
+    COMPOSE_ARGS+=(-f "$LOW_MEM_COMPOSE_FILE")
 fi
 
 FULL_IMAGE_URI="${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
 
 # 2. Authenticate with AWS ECR using EC2 Instance Role
 echo -e "\n${YELLOW}[1/6] Authenticating to Amazon ECR (${AWS_REGION})...${NC}"
-if ! command -v aws &>/dev/null; then
+if ! command -v aws >/dev/null 2>&1; then
     echo -e "${RED}Error: AWS CLI is not installed or not in PATH.${NC}" >&2
     exit 1
 fi
@@ -95,7 +123,7 @@ CURRENT_TAG=""
 if [ -f "$CURRENT_FILE" ]; then
     CURRENT_TAG=$(tr -d ' \r\n' < "$CURRENT_FILE")
 elif grep -q '^IMAGE_TAG=' "$ENV_FILE"; then
-    CURRENT_TAG=$(grep -E '^IMAGE_TAG=' "$ENV_FILE" | cut -d'=' -f2- | tr -d ' "\r\n')
+    CURRENT_TAG=$(read_env_var IMAGE_TAG)
 fi
 
 if [ -n "$CURRENT_TAG" ] && [ "$CURRENT_TAG" != "$IMAGE_TAG" ]; then
@@ -105,21 +133,43 @@ else
     echo -e "  Initial deployment or re-deploying same tag: ${IMAGE_TAG}"
 fi
 
-# 5. Update deployment image reference in .env
+# 5. Update deployment image reference and region settings in .env
 echo -e "\n${YELLOW}[4/6] Updating deployment runtime configuration...${NC}"
-sed -i "s|^IMAGE_TAG=.*|IMAGE_TAG=${IMAGE_TAG}|" "$ENV_FILE"
-echo -e "  Updated IMAGE_TAG=${IMAGE_TAG} in ${ENV_FILE}"
+TMP_ENV=$(mktemp "${DEPLOY_DIR}/.env.deploy.XXXXXX")
+chmod 600 "$TMP_ENV"
+trap 'rm -f "${TMP_ENV:-}"' EXIT
 
-# 6. Run Docker Compose to recreate application
-echo -e "\n${YELLOW}[5/6] Updating application container via Docker Compose...${NC}"
-echo -e "  ${GREEN}[SAFETY CHECK] PostgreSQL persistent volumes remain mounted and intact.${NC}"
+cp "$ENV_FILE" "$TMP_ENV"
+if grep -q '^IMAGE_TAG=' "$TMP_ENV"; then
+    sed -i "s|^IMAGE_TAG=.*|IMAGE_TAG=${IMAGE_TAG}|" "$TMP_ENV"
+else
+    echo "IMAGE_TAG=${IMAGE_TAG}" >> "$TMP_ENV"
+fi
+if grep -q '^AWS_LOGS_REGION=' "$TMP_ENV"; then
+    sed -i "s|^AWS_LOGS_REGION=.*|AWS_LOGS_REGION=${AWS_LOGS_REGION}|" "$TMP_ENV"
+else
+    echo "AWS_LOGS_REGION=${AWS_LOGS_REGION}" >> "$TMP_ENV"
+fi
+mv -f "$TMP_ENV" "$ENV_FILE"
+TMP_ENV=""
+chmod 600 "$ENV_FILE"
+echo -e "  Updated IMAGE_TAG=${IMAGE_TAG} (AWS_LOGS_REGION=${AWS_LOGS_REGION}) in ${ENV_FILE}"
 
-# Start database and monitoring if not already running
-docker compose -f "$COMPOSE_FILE" up -d postgres prometheus grafana
+# 6. Recreate application container via Docker Compose (single-container restart)
+echo -e "\n${YELLOW}[5/6] Recreating application container via Docker Compose...${NC}"
+echo -e "  ${GREEN}[SAFETY CHECK] PostgreSQL persistent volumes remain mounted and untouched.${NC}"
+echo -e "  ${YELLOW}[NOTICE] Single-container recreation incurs a brief restart window until healthy.${NC}"
 
-# Recreate app with new image tag
-docker compose -f "$COMPOSE_FILE" up -d --no-deps app
-docker compose -f "$COMPOSE_FILE" up -d nginx
+# Ensure supporting core services (and optional monitoring profile if COMPOSE_PROFILES=monitoring) are up
+docker compose "${COMPOSE_ARGS[@]}" up -d postgres
+if [[ ",${COMPOSE_PROFILES}," == *",monitoring,"* ]]; then
+    echo -e "  Starting optional monitoring stack (COMPOSE_PROFILES=${COMPOSE_PROFILES})..."
+    docker compose "${COMPOSE_ARGS[@]}" up -d prometheus grafana node-exporter
+fi
+
+# Recreate app with new image tag and ensure Nginx proxy is active
+docker compose "${COMPOSE_ARGS[@]}" up -d --no-deps app
+docker compose "${COMPOSE_ARGS[@]}" up -d nginx
 
 # 7. Wait for application health checks and verify availability
 echo -e "\n${YELLOW}[6/6] Verifying application health and endpoint availability...${NC}"
@@ -135,7 +185,6 @@ while [ $ELAPSED -lt $TIMEOUT ]; do
             break
         fi
     else
-        # Direct curl check fallback
         if curl -sf -m 5 "http://localhost/health" 2>/dev/null | grep -q '"status":"UP"'; then
             DEPLOY_SUCCESS=true
             break
@@ -147,10 +196,9 @@ while [ $ELAPSED -lt $TIMEOUT ]; do
 done
 
 if [ "$DEPLOY_SUCCESS" = true ]; then
-    # Save new deployment information
     echo "$IMAGE_TAG" > "$CURRENT_FILE"
     TIMESTAMP=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
-    echo "[${TIMESTAMP}] DEPLOY SUCCESS: Image tag '${IMAGE_TAG}' successfully rolled out" >> "$HISTORY_LOG"
+    echo "[${TIMESTAMP}] DEPLOY SUCCESS: Image tag '${IMAGE_TAG}' deployed (region=${AWS_REGION}, logs=${AWS_LOGS_REGION})" >> "$HISTORY_LOG"
 
     echo -e "\n${GREEN}================================================================================${NC}"
     echo -e "${GREEN}>>> DEPLOYMENT SUCCEEDED: Application is UP and HEALTHY on ${IMAGE_TAG} <<<${NC}"
@@ -163,9 +211,9 @@ else
     echo -e "\n${RED}================================================================================${NC}"
     echo -e "${RED}>>> DEPLOYMENT FAILED: Application unhealthy after ${TIMEOUT}s. <<<${NC}"
     echo -e "${RED}================================================================================${NC}"
-    
+
     echo -e "\n${YELLOW}Application container logs:${NC}"
-    docker compose -f "$COMPOSE_FILE" logs --tail 40 app || true
+    docker compose "${COMPOSE_ARGS[@]}" logs --tail 40 app || true
 
     # Automated Rollback Trigger
     if [ -f "$PREVIOUS_FILE" ] && [ -s "$PREVIOUS_FILE" ]; then

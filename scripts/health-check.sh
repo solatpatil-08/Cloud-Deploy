@@ -5,24 +5,32 @@
 #
 # Checks performed:
 # 1. Docker daemon service
-# 2. PostgreSQL container (clouddeploy-prod-postgres)
-# 3. Spring Boot API container (clouddeploy-prod-app)
-# 4. Nginx reverse proxy container (clouddeploy-prod-nginx)
-# 5. Prometheus monitoring container (clouddeploy-prod-prometheus)
-# 6. Grafana dashboard container (clouddeploy-prod-grafana)
-# 7. Public health endpoint (http://localhost/health)
-# 8. Actuator security check (http://localhost/actuator blocked with HTTP 403)
+# 2. Core containers (clouddeploy-prod-postgres, clouddeploy-prod-app, clouddeploy-prod-nginx)
+# 3. Optional monitoring containers (prometheus, grafana, node-exporter) when
+#    COMPOSE_PROFILES includes 'monitoring' or monitoring containers are running
+# 4. Public health endpoint (http://localhost/health)
+# 5. Actuator security check (http://localhost/actuator blocked with HTTP 403)
 #
 # Exit Codes:
-#   0 - All components healthy
+#   0 - All active components healthy
 #   1 - One or more components degraded or down
 # ==============================================================================
 
 set -euo pipefail
 
 QUIET=false
-if [ "${1:-}" == "--quiet" ] || [ "${1:-}" == "-q" ]; then
-    QUIET=true
+for arg in "$@"; do
+    case "$arg" in
+        --quiet|-q)
+            QUIET=true
+            ;;
+    esac
+done
+
+DEPLOY_DIR="${DEPLOY_DIR:-/opt/clouddeploy}"
+ENV_FILE="${ENV_FILE:-${DEPLOY_DIR}/.env}"
+if [ -z "${COMPOSE_PROFILES:-}" ] && [ -f "$ENV_FILE" ]; then
+    COMPOSE_PROFILES=$(grep -E '^COMPOSE_PROFILES=' "$ENV_FILE" | head -n1 | cut -d'=' -f2- | tr -d ' "\r\n' || true)
 fi
 
 GREEN='\033[0;32m'
@@ -44,7 +52,6 @@ log "${CYAN}====================================================================
 
 FAILED=0
 
-# Helper: check container state and Docker health status
 check_container() {
     local name="$1"
     local expected_status="${2:-healthy}"
@@ -91,17 +98,25 @@ else
     FAILED=$((FAILED + 1))
 fi
 
-# 2. Production Container Audits
+# 2. Core & Optional Monitoring Container Audits
 log "\n${YELLOW}[2/4] Checking Production Containers...${NC}"
 check_container "clouddeploy-prod-postgres" "healthy"
 check_container "clouddeploy-prod-app" "healthy"
 check_container "clouddeploy-prod-nginx" "healthy"
-check_container "clouddeploy-prod-prometheus" "healthy"
-check_container "clouddeploy-prod-grafana" "healthy"
 
-# Optional: node-exporter check
-if docker ps -aq -f "name=^/clouddeploy-prod-node-exporter$" | grep -q .; then
-    check_container "clouddeploy-prod-node-exporter" "none"
+MONITORING_ENABLED=false
+if [[ ",${COMPOSE_PROFILES:-}," == *",monitoring,"* ]]; then
+    MONITORING_ENABLED=true
+fi
+
+if [ "$MONITORING_ENABLED" = true ] || docker ps -aq -f "name=^/clouddeploy-prod-prometheus$" | grep -q .; then
+    check_container "clouddeploy-prod-prometheus" "healthy"
+    check_container "clouddeploy-prod-grafana" "healthy"
+    if [ "$MONITORING_ENABLED" = true ] || docker ps -aq -f "name=^/clouddeploy-prod-node-exporter$" | grep -q .; then
+        check_container "clouddeploy-prod-node-exporter" "none"
+    fi
+else
+    log "  Monitoring Stack: ${CYAN}[SKIP] 'monitoring' profile not enabled (core-only mode)${NC}"
 fi
 
 # 3. Application Health Probe (/health)
@@ -127,7 +142,7 @@ fi
 # Final Summary
 log "\n${CYAN}================================================================================${NC}"
 if [ "$FAILED" -eq 0 ]; then
-    log "${GREEN}>>> HEALTH CHECK AUDIT PASSED: All services and endpoints are operational. <<<${NC}"
+    log "${GREEN}>>> HEALTH CHECK AUDIT PASSED: All active services and endpoints are operational. <<<${NC}"
     log "${CYAN}================================================================================${NC}"
     exit 0
 else

@@ -1,167 +1,175 @@
 # AWS Systems Manager (SSM) Host Bootstrapping & Administration Guide
 
-This guide details how to remotely bootstrap, deploy, monitor, and troubleshoot the **CloudDeploy** application server on **Amazon EC2 (Amazon Linux 2023)** without opening inbound SSH port 22.
+This guide details how to remotely bootstrap, sync release assets, configure secrets, deploy, monitor, and roll back the **CloudDeploy** platform on **Amazon EC2 (Amazon Linux 2023)** without opening inbound SSH port 22.
 
 ---
 
-## 1. Prerequisites
+## 1. Prerequisites & Required Variables
 
-1. **EC2 Instance Profile**: Ensure `CloudDeploy-EC2-Role` is attached to your EC2 instance (`CloudDeploy-Server`).
-2. **SSM Agent**: Active on the instance (pre-installed and active by default on Amazon Linux 2023).
-3. **Outbound Internet**: Instance resides in a subnet with internet access (IGW or NAT Gateway) to communicate with the AWS Systems Manager endpoints.
-4. **AWS CLI / AWS Console Access**: Valid credentials with permissions to invoke `ssm:SendCommand` and `ssm:StartSession`.
+1. **EC2 Instance Profile**: Attach `CloudDeploy-EC2-Role` (with `AmazonSSMManagedInstanceCore` plus least-privilege ECR pull, CloudWatch Logs write, and SSM `/clouddeploy/prod/*` read permissions) to `CloudDeploy-Server`.
+2. **SSM Agent**: Pre-installed and active on Amazon Linux 2023.
+3. **Outbound Network**: Public subnet with Internet Gateway or private subnet with NAT Gateway / VPC endpoints for SSM, ECR, and CloudWatch Logs.
+4. **Assigned AWS Environment Variables** *(no hardcoded region or account defaults)*:
+   - `AWS_REGION`: The AWS region assigned to your account (auto-discovered on EC2 via IMDSv2 when omitted).
+   - `AWS_LOGS_REGION`: Target region for CloudWatch Logs (defaults to `AWS_REGION`, or override independently).
+   - `AWS_ACCOUNT_ID`: Your 12-digit AWS account ID (resolved dynamically via STS instance profile).
+   - `ECR_REPOSITORY`: Private ECR repository name (e.g., `clouddeploy-task-api`).
+   - `ECR_REGISTRY`: `${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com`.
 
 ---
 
 ## 2. Bootstrapping the Server via AWS Systems Manager
 
-### Method A: Using AWS CLI (Run Command)
+### Step A: Export Target Region & Lookup Instance ID
 
-To run [`scripts/bootstrap-ec2.sh`](file:///c:/CloudDeploy/scripts/bootstrap-ec2.sh) on the remote EC2 instance via AWS SSM:
+From your workstation or AWS CloudShell:
 
 ```bash
-# 1. Identify Instance ID
+export AWS_REGION="<your-assigned-aws-region>"
+
 INSTANCE_ID=$(aws ec2 describe-instances \
-    --region ap-south-1 \
+    --region "$AWS_REGION" \
     --filters "Name=tag:Name,Values=CloudDeploy-Server" "Name=instance-state-name,Values=running" \
     --query "Reservations[0].Instances[0].InstanceId" \
     --output text)
 
-echo "Targeting Instance: ${INSTANCE_ID}"
+echo "Target EC2 Instance: ${INSTANCE_ID} in ${AWS_REGION}"
+```
 
-# 2. Execute Bootstrap Commands via AWS Systems Manager Run Command
+### Step B: Run Host Bootstrap via SSM Run Command
+
+Replace `<RELEASE_TAG_OR_COMMIT_SHA>` with a pinned Git tag (e.g., `v1.0.0`) or full commit SHA rather than tracking a mutable branch:
+
+```bash
+RELEASE_REF="<RELEASE_TAG_OR_COMMIT_SHA>"
+
 COMMAND_ID=$(aws ssm send-command \
-    --region ap-south-1 \
+    --region "$AWS_REGION" \
     --instance-ids "$INSTANCE_ID" \
     --document-name "AWS-RunShellScript" \
-    --comment "Bootstrap CloudDeploy Docker and Environment" \
-    --parameters 'commands=[
-        "mkdir -p /opt/clouddeploy/scripts /opt/clouddeploy/logs",
-        "cd /opt/clouddeploy",
-        "curl -sSL https://raw.githubusercontent.com/solatpatil-08/Cloud-Deploy/main/scripts/bootstrap-ec2.sh -o /opt/clouddeploy/scripts/bootstrap-ec2.sh",
-        "chmod +x /opt/clouddeploy/scripts/bootstrap-ec2.sh",
-        "bash /opt/clouddeploy/scripts/bootstrap-ec2.sh"
-    ]' \
+    --comment "Bootstrap CloudDeploy EC2 host (${RELEASE_REF})" \
+    --parameters "commands=[
+        \"mkdir -p /opt/clouddeploy/scripts /opt/clouddeploy/logs\",
+        \"curl -fsSL https://raw.githubusercontent.com/solatpatil-08/Cloud-Deploy/${RELEASE_REF}/scripts/bootstrap-ec2.sh -o /opt/clouddeploy/scripts/bootstrap-ec2.sh\",
+        \"chmod 750 /opt/clouddeploy/scripts/bootstrap-ec2.sh\",
+        \"AWS_REGION=${AWS_REGION} bash /opt/clouddeploy/scripts/bootstrap-ec2.sh\"
+    ]" \
     --query "Command.CommandId" \
     --output text)
 
-echo "Sent Command ID: ${COMMAND_ID}"
+aws ssm wait command-executed \
+    --region "$AWS_REGION" \
+    --command-id "$COMMAND_ID" \
+    --instance-id "$INSTANCE_ID"
 
-# 3. Track Command Execution Status & Logs
 aws ssm get-command-invocation \
-    --region ap-south-1 \
+    --region "$AWS_REGION" \
     --command-id "$COMMAND_ID" \
     --instance-id "$INSTANCE_ID" \
     --query "[Status, StandardOutputContent]" \
     --output text
 ```
 
----
+### Step C: Sync Pinned Release Assets & Fetch Secrets from SSM
 
-### Method B: Using AWS Management Console
+Once bootstrapped, sync all required deployment assets from a pinned commit/tag and generate `/opt/clouddeploy/.env` directly from SSM Parameter Store (`SecureString`):
 
-1. Open the [AWS Systems Manager Console](https://ap-south-1.console.aws.amazon.com/systems-manager/home?region=ap-south-1).
-2. In the left navigation pane, select **Node Management** → **Run Command**.
-3. Click the **Run command** button.
-4. **Command document**:
-   - In the search box, search for: `AWS-RunShellScript` and select it.
-5. **Command parameters**:
-   In the **Commands** box, paste:
-   ```bash
-   #!/bin/bash
-   set -euo pipefail
-   mkdir -p /opt/clouddeploy/scripts /opt/clouddeploy/logs
-   cd /opt/clouddeploy
-   curl -sSL https://raw.githubusercontent.com/solatpatil-08/Cloud-Deploy/main/scripts/bootstrap-ec2.sh -o /opt/clouddeploy/scripts/bootstrap-ec2.sh
-   chmod +x /opt/clouddeploy/scripts/bootstrap-ec2.sh
-   bash /opt/clouddeploy/scripts/bootstrap-ec2.sh
-   ```
-6. **Targets**:
-   - Choose **Choose instances manually**.
-   - Select your running instance: **`CloudDeploy-Server`**.
-7. **Output options**:
-   - (Optional) Enable CloudWatch output to `/clouddeploy/nginx` or `/clouddeploy/api` or leave S3 unticked.
-8. Click **Run**.
-9. View real-time stdout and stderr logs under the command execution screen.
+```bash
+aws ssm send-command \
+    --region "$AWS_REGION" \
+    --instance-ids "$INSTANCE_ID" \
+    --document-name "AWS-RunShellScript" \
+    --comment "Sync pinned release assets and SSM secrets" \
+    --parameters "commands=[
+        \"curl -fsSL https://raw.githubusercontent.com/solatpatil-08/Cloud-Deploy/${RELEASE_REF}/scripts/sync-release-assets.sh -o /opt/clouddeploy/scripts/sync-release-assets.sh\",
+        \"chmod 750 /opt/clouddeploy/scripts/sync-release-assets.sh\",
+        \"bash /opt/clouddeploy/scripts/sync-release-assets.sh ${RELEASE_REF}\",
+        \"AWS_REGION=${AWS_REGION} AWS_LOGS_REGION=${AWS_LOGS_REGION:-$AWS_REGION} bash /opt/clouddeploy/scripts/fetch-ssm-secrets.sh\"
+    ]"
+```
+
+> **Security Notes:**
+> - `fetch-ssm-secrets.sh` authenticates using the EC2 IAM instance profile (static AWS credentials are rejected).
+> - Secrets are written atomically with `umask 077`, `mktemp`, `chmod 600`, and `mv -f`. No secret values are printed to stdout or logs.
+> - `sync-release-assets.sh` rejects mutable refs (`main`, `master`, `HEAD`) and never copies `.env*` or private key files.
 
 ---
 
 ## 3. Remote Shell Access (Session Manager)
 
-To open an interactive shell without an SSH key pair or open port 22:
+Open an interactive terminal without an SSH key or inbound port 22:
 
-### Via AWS CLI:
 ```bash
 aws ssm start-session \
-    --region ap-south-1 \
+    --region "$AWS_REGION" \
     --target "$INSTANCE_ID"
 ```
 
-Inside the Session Manager shell, switch to the application workspace:
+Switch to the deployment user and workspace:
+
 ```bash
 sudo su - ec2-user
 cd /opt/clouddeploy
 ./scripts/health-check.sh
 ```
 
-### Via AWS Console:
-1. Open **EC2 → Instances → CloudDeploy-Server**.
-2. Click **Connect** in the top action bar.
-3. Select the **Session Manager** tab.
-4. Click **Connect**.
+---
+
+## 4. Deployment, Health Verification & Rollback Behavior
+
+### Deployment Behavior (`scripts/deploy.sh`)
+1. Reads `AWS_REGION`, `AWS_LOGS_REGION`, `ECR_REPOSITORY`, `ECR_REGISTRY`, `COMPOSE_PROFILES`, and `LOW_MEMORY_MODE` from `/opt/clouddeploy/.env`.
+2. Authenticates Docker to ECR using the EC2 IAM instance profile (`aws ecr get-login-password`).
+3. Pulls the target image `${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}`.
+4. Records the previously running tag in `.previous_version` and updates `.env` atomically.
+5. Recreates the single `clouddeploy-prod-app` container via `docker compose up -d --no-deps app`.
+   - **Availability Notice:** Because this topology runs a **single application container**, deployment is **not guaranteed zero-downtime**. Recreating `clouddeploy-prod-app` introduces a brief restart window (typically 15–45 seconds) until the JVM boots and passes `/actuator/health`.
+   - PostgreSQL persistent volumes (`clouddeploy_prod_postgres_data`) are **never** deleted (`docker compose down -v` is never used).
+6. Polls `scripts/health-check.sh --quiet` up to 75 seconds to verify Docker, PostgreSQL, Spring Boot, Nginx, optional monitoring containers (`monitoring` profile), `/health` HTTP 200 `UP`, and `/actuator` HTTP 403 block.
+
+### Rollback Behavior (`scripts/rollback.sh`)
+- Triggered automatically by `deploy.sh` when health verification times out, or manually via SSM:
+  ```bash
+  aws ssm send-command \
+      --region "$AWS_REGION" \
+      --instance-ids "$INSTANCE_ID" \
+      --document-name "AWS-RunShellScript" \
+      --comment "Deploy or Rollback CloudDeploy" \
+      --parameters 'commands=["cd /opt/clouddeploy","bash scripts/deploy.sh <IMAGE_TAG>"]'
+  ```
+- Reads `.previous_version`, pulls the prior image tag from ECR (or falls back to the local Docker image cache if still present), atomically updates `.env`, and recreates `clouddeploy-prod-app` without modifying `postgres_data`.
+- **Schema Compatibility Caveat:** Because Flyway forward database migrations are not automatically reversed on rollback, automated image rollback assumes database schema changes remain backward-compatible with `.previous_version`.
 
 ---
 
-## 4. Deploying & Rolling Back via SSM Run Command
+## 5. Free-Tier / 2 GiB EC2 Optimization Modes
 
-### Triggering a New Deployment:
-```bash
-aws ssm send-command \
-    --region ap-south-1 \
-    --instance-ids "$INSTANCE_ID" \
-    --document-name "AWS-RunShellScript" \
-    --comment "Deploy image v1.0.0" \
-    --parameters 'commands=[
-        "cd /opt/clouddeploy",
-        "bash scripts/deploy.sh v1.0.0"
-    ]'
-```
+`compose.prod.yaml` is tuned for a 2 GiB EC2 host, and monitoring services (`prometheus`, `grafana`, `node-exporter`) are grouped under the optional `monitoring` Docker Compose profile:
 
-### Triggering an Automated Rollback:
-```bash
-aws ssm send-command \
-    --region ap-south-1 \
-    --instance-ids "$INSTANCE_ID" \
-    --document-name "AWS-RunShellScript" \
-    --comment "Emergency Rollback to previous version" \
-    --parameters 'commands=[
-        "cd /opt/clouddeploy",
-        "bash scripts/rollback.sh"
-    ]'
-```
+| Mode | `.env` Settings | Memory Footprint | Command Equivalent |
+| :--- | :--- | :--- | :--- |
+| **2 GiB Standard + Monitoring** | `COMPOSE_PROFILES=monitoring`<br>`LOW_MEMORY_MODE=false` | ~1.5 GiB container cap | `COMPOSE_PROFILES=monitoring docker compose -f compose.prod.yaml up -d` |
+| **Low-Memory + Monitoring** | `COMPOSE_PROFILES=monitoring`<br>`LOW_MEMORY_MODE=true` | ~1.1 GiB container cap | `COMPOSE_PROFILES=monitoring docker compose -f compose.prod.yaml -f compose.prod.low-mem.yaml up -d` |
+| **Low-Memory Core Only** | `COMPOSE_PROFILES=`<br>`LOW_MEMORY_MODE=true` | ~750 MiB container cap | `docker compose -f compose.prod.yaml -f compose.prod.low-mem.yaml up -d` |
 
 ---
 
-## 5. Administrative Port Forwarding (Prometheus & Grafana)
+## 6. Administrative Port Forwarding (Prometheus & Grafana)
 
-Because Prometheus (`:9090`) and Grafana (`:3000`) are bound to loopback `127.0.0.1` and are never exposed publicly, access them via secure SSM port forwarding tunnels from your local machine:
+Prometheus (`127.0.0.1:9090`) and Grafana (`127.0.0.1:3000`) are never exposed publicly. When the `monitoring` profile is active, forward ports locally via SSM:
 
-### Forward Grafana (Port 3000 -> Localhost 8002):
 ```bash
+# Forward Grafana (:3000 -> localhost:8002)
 aws ssm start-session \
-    --region ap-south-1 \
+    --region "$AWS_REGION" \
     --target "$INSTANCE_ID" \
     --document-name AWS-StartPortForwardingSession \
     --parameters '{"portNumber":["3000"],"localPortNumber":["8002"]}'
-```
-*Open your browser at: `http://localhost:8002` (Login: `admin` / your SSM-retrieved password).*
 
-### Forward Prometheus (Port 9090 -> Localhost 8001):
-```bash
+# Forward Prometheus (:9090 -> localhost:8001)
 aws ssm start-session \
-    --region ap-south-1 \
+    --region "$AWS_REGION" \
     --target "$INSTANCE_ID" \
     --document-name AWS-StartPortForwardingSession \
     --parameters '{"portNumber":["9090"],"localPortNumber":["8001"]}'
 ```
-*Open your browser at: `http://localhost:8001`.*
