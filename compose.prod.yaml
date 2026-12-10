@@ -2,12 +2,24 @@ name: clouddeploy-prod
 
 services:
   # ============================================================================
-  # 1. PostgreSQL Database Service (Production)
+  # 1. PostgreSQL Database Service (Optimized for 2 GiB EC2)
   # ============================================================================
   postgres:
     image: postgres:16-alpine
     container_name: clouddeploy-prod-postgres
     restart: always
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=64MB"
+      - "-c"
+      - "effective_cache_size=128MB"
+      - "-c"
+      - "work_mem=4MB"
+      - "-c"
+      - "maintenance_work_mem=32MB"
+      - "-c"
+      - "max_connections=30"
     environment:
       POSTGRES_DB: "${DB_NAME:-clouddeploy_db}"
       POSTGRES_USER: "${DB_USERNAME:-clouddeploy_user}"
@@ -26,21 +38,21 @@ services:
     deploy:
       resources:
         limits:
-          cpus: "1.0"
-          memory: 512M
-        reservations:
-          cpus: "0.25"
+          cpus: "0.75"
           memory: 256M
+        reservations:
+          cpus: "0.20"
+          memory: 128M
     logging:
       driver: "awslogs"
       options:
-        awslogs-region: "${AWS_REGION:-ap-south-1}"
+        awslogs-region: "${AWS_LOGS_REGION:?Error: AWS_LOGS_REGION must be provided}"
         awslogs-group: "/clouddeploy/postgres"
         awslogs-stream: "postgres-${INSTANCE_ID:-ec2}"
         awslogs-create-group: "false"
 
   # ============================================================================
-  # 2. Spring Boot Application (Pulled from AWS ECR)
+  # 2. Spring Boot Application (Pulled from AWS ECR - Tuned for 2 GiB EC2)
   # ============================================================================
   app:
     image: "${ECR_REGISTRY:?Error: ECR_REGISTRY required}/${ECR_REPOSITORY:?Error: ECR_REPOSITORY required}:${IMAGE_TAG:-latest}"
@@ -54,7 +66,10 @@ services:
       JWT_SECRET: "${JWT_SECRET:?Error: JWT_SECRET must be provided}"
       JWT_EXPIRATION_MS: "${JWT_EXPIRATION_MS:-86400000}"
       PORT: 8080
-      JAVA_OPTS: "-XX:+UseG1GC -XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=50.0 -XX:+ExitOnOutOfMemoryError"
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: "${DB_POOL_SIZE:-5}"
+      SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: "${DB_POOL_MIN_IDLE:-2}"
+      SERVER_TOMCAT_THREADS_MAX: "${TOMCAT_MAX_THREADS:-32}"
+      JAVA_OPTS: "-XX:+UseG1GC -XX:MaxRAMPercentage=65.0 -XX:InitialRAMPercentage=35.0 -XX:MaxMetaspaceSize=160m -XX:+UseStringDeduplication -XX:+ExitOnOutOfMemoryError -Djava.security.egd=file:/dev/./urandom"
     depends_on:
       postgres:
         condition: service_healthy
@@ -71,21 +86,21 @@ services:
     deploy:
       resources:
         limits:
-          cpus: "1.5"
-          memory: 1024M
+          cpus: "1.25"
+          memory: 768M
         reservations:
-          cpus: "0.5"
-          memory: 512M
+          cpus: "0.40"
+          memory: 384M
     logging:
       driver: "awslogs"
       options:
-        awslogs-region: "${AWS_REGION:-ap-south-1}"
+        awslogs-region: "${AWS_LOGS_REGION:?Error: AWS_LOGS_REGION must be provided}"
         awslogs-group: "/clouddeploy/api"
         awslogs-stream: "api-${INSTANCE_ID:-ec2}"
         awslogs-create-group: "false"
 
   # ============================================================================
-  # 3. Nginx Reverse Proxy Service (Production)
+  # 3. Nginx Reverse Proxy Service (Lightweight Production Gateway)
   # ============================================================================
   nginx:
     image: nginx:1.27-alpine
@@ -114,30 +129,33 @@ services:
     deploy:
       resources:
         limits:
-          cpus: "0.5"
-          memory: 128M
-        reservations:
-          cpus: "0.1"
+          cpus: "0.25"
           memory: 64M
+        reservations:
+          cpus: "0.05"
+          memory: 32M
     logging:
       driver: "awslogs"
       options:
-        awslogs-region: "${AWS_REGION:-ap-south-1}"
+        awslogs-region: "${AWS_LOGS_REGION:?Error: AWS_LOGS_REGION must be provided}"
         awslogs-group: "/clouddeploy/nginx"
         awslogs-stream: "nginx-${INSTANCE_ID:-ec2}"
         awslogs-create-group: "false"
 
   # ============================================================================
-  # 4. Prometheus Engine (Production)
+  # 4. Prometheus Engine (Optional via 'monitoring' profile - Tuned for 2 GiB)
   # ============================================================================
   prometheus:
     image: prom/prometheus:v2.53.0
     container_name: clouddeploy-prod-prometheus
+    profiles: ["monitoring"]
     restart: always
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.path=/prometheus'
-      - '--storage.tsdb.retention.time=15d'
+      - '--storage.tsdb.retention.time=7d'
+      - '--storage.tsdb.retention.size=512MB'
+      - '--query.max-concurrency=4'
       - '--web.console.libraries=/usr/share/prometheus/console_libraries'
       - '--web.console.templates=/usr/share/prometheus/consoles'
       - '--web.enable-lifecycle'
@@ -156,25 +174,33 @@ services:
     deploy:
       resources:
         limits:
-          cpus: "0.5"
-          memory: 512M
+          cpus: "0.40"
+          memory: 256M
+        reservations:
+          cpus: "0.10"
+          memory: 128M
     logging:
       driver: "json-file"
       options:
-        max-size: "20m"
+        max-size: "10m"
         max-file: "3"
 
   # ============================================================================
-  # 5. Grafana Dashboard Platform (Production)
+  # 5. Grafana Dashboard Platform (Optional via 'monitoring' profile)
   # ============================================================================
   grafana:
     image: grafana/grafana:11.1.0
     container_name: clouddeploy-prod-grafana
+    profiles: ["monitoring"]
     restart: always
     environment:
       - "GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}"
       - "GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?Error: GRAFANA_ADMIN_PASSWORD required}"
       - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_ANALYTICS_REPORTING_ENABLED=false
+      - GF_ANALYTICS_CHECK_FOR_UPDATES=false
+      - GF_METRICS_ENABLED=false
+      - GF_DASHBOARDS_MIN_REFRESH_INTERVAL=10s
     volumes:
       - grafana_data:/var/lib/grafana
       - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
@@ -194,20 +220,24 @@ services:
     deploy:
       resources:
         limits:
-          cpus: "0.5"
-          memory: 256M
+          cpus: "0.40"
+          memory: 160M
+        reservations:
+          cpus: "0.10"
+          memory: 64M
     logging:
       driver: "json-file"
       options:
-        max-size: "20m"
+        max-size: "10m"
         max-file: "3"
 
   # ============================================================================
-  # 6. Linux Node Exporter (Production)
+  # 6. Linux Node Exporter (Optional via 'monitoring' profile)
   # ============================================================================
   node-exporter:
     image: prom/node-exporter:v1.8.2
     container_name: clouddeploy-prod-node-exporter
+    profiles: ["monitoring"]
     restart: always
     command:
       - '--path.procfs=/host/proc'
@@ -223,8 +253,11 @@ services:
     deploy:
       resources:
         limits:
-          cpus: "0.2"
-          memory: 64M
+          cpus: "0.15"
+          memory: 32M
+        reservations:
+          cpus: "0.05"
+          memory: 16M
 
 # ==============================================================================
 # Persistent Volumes

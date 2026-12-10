@@ -1,0 +1,106 @@
+# ==============================================================================
+# CloudDeploy Low-Memory Production Override Configuration
+# Target Host: AWS Free Tier / 1–2 GiB RAM EC2 instances (t2.micro/t3.small)
+#
+# Usage (core stack only, ~750 MiB total):
+#   docker compose -f compose.prod.yaml -f compose.prod.low-mem.yaml up -d
+#
+# Usage (with optional monitoring profile, ~1.1 GiB total):
+#   COMPOSE_PROFILES=monitoring docker compose -f compose.prod.yaml -f compose.prod.low-mem.yaml up -d
+# ==============================================================================
+
+services:
+  postgres:
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=32MB"
+      - "-c"
+      - "effective_cache_size=64MB"
+      - "-c"
+      - "work_mem=2MB"
+      - "-c"
+      - "maintenance_work_mem=16MB"
+      - "-c"
+      - "max_connections=20"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 192M
+        reservations:
+          cpus: "0.15"
+          memory: 96M
+
+  app:
+    environment:
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: "${DB_POOL_SIZE:-4}"
+      SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: "${DB_POOL_MIN_IDLE:-1}"
+      SERVER_TOMCAT_THREADS_MAX: "${TOMCAT_MAX_THREADS:-20}"
+      JAVA_OPTS: "-XX:+UseSerialGC -Xms192m -Xmx320m -XX:MaxMetaspaceSize=128m -XX:ReservedCodeCacheSize=48m -XX:+ExitOnOutOfMemoryError -Djava.security.egd=file:/dev/./urandom"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.00"
+          memory: 512M
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+
+  nginx:
+    deploy:
+      resources:
+        limits:
+          cpus: "0.20"
+          memory: 48M
+        reservations:
+          cpus: "0.05"
+          memory: 24M
+
+  prometheus:
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=3d'
+      - '--storage.tsdb.retention.size=256MB'
+      - '--query.max-concurrency=2'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+      - '--web.enable-lifecycle'
+    deploy:
+      resources:
+        limits:
+          cpus: "0.30"
+          memory: 192M
+        reservations:
+          cpus: "0.10"
+          memory: 96M
+
+  grafana:
+    environment:
+      - "GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}"
+      - "GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?Error: GRAFANA_ADMIN_PASSWORD required}"
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_ANALYTICS_REPORTING_ENABLED=false
+      - GF_ANALYTICS_CHECK_FOR_UPDATES=false
+      - GF_METRICS_ENABLED=false
+      - GF_UNIFIED_ALERTING_ENABLED=false
+      - GF_DASHBOARDS_MIN_REFRESH_INTERVAL=15s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.30"
+          memory: 128M
+        reservations:
+          cpus: "0.10"
+          memory: 64M
+
+  node-exporter:
+    deploy:
+      resources:
+        limits:
+          cpus: "0.10"
+          memory: 24M
+        reservations:
+          cpus: "0.05"
+          memory: 12M
