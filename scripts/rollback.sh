@@ -145,7 +145,7 @@ while [ $ELAPSED -lt $TIMEOUT ]; do
             break
         fi
     else
-        if curl -sf -m 5 "http://localhost/health" 2>/dev/null | grep -q '"status":"UP"'; then
+        if grep -q '"status":"UP"' <<<"$(curl -sf -m 5 "http://localhost/health" 2>/dev/null || true)"; then
             HEALTHY=true
             break
         fi

@@ -40,7 +40,7 @@ echo -e "\n${YELLOW}[Test 3] Testing public health probe (GET /health)...${NC}"
 HEALTH_RES=$(curl -s "$BASE_URL/health")
 echo "Health Response: $HEALTH_RES"
 
-if echo "$HEALTH_RES" | grep -q '"status":"UP"'; then
+if grep -q '"status":"UP"' <<<"$HEALTH_RES"; then
     echo -e "${GREEN}[PASS] Health check routed to Spring Boot backend successfully.${NC}"
 else
     echo -e "${RED}[FAIL] Health check failed or did not return UP.${NC}"
@@ -67,7 +67,7 @@ echo -e "\n${YELLOW}[Test 5] Checking security headers in response...${NC}"
 HEADERS=$(curl -s -I "$BASE_URL/")
 
 for header in "X-Frame-Options: DENY" "X-Content-Type-Options: nosniff" "X-XSS-Protection: 1; mode=block"; do
-    if echo "$HEADERS" | grep -qi "$header"; then
+    if grep -qi "$header" <<<"$HEADERS"; then
         echo -e "${GREEN}[PASS] Header verified: $header${NC}"
     else
         echo -e "${RED}[FAIL] Missing expected header: $header${NC}"
@@ -75,7 +75,7 @@ for header in "X-Frame-Options: DENY" "X-Content-Type-Options: nosniff" "X-XSS-P
 done
 
 # Test 6: Verify Server Tokens are Hidden (No version leak)
-if echo "$HEADERS" | grep -qi "Server: nginx/[0-9]"; then
+if grep -qi "Server: nginx/[0-9]" <<<"$HEADERS"; then
     echo -e "${RED}[FAIL] Server header leaked Nginx version!${NC}"
 else
     echo -e "${GREEN}[PASS] Server version is successfully hidden (Server: nginx).${NC}"
