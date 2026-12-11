@@ -12,3 +12,8 @@ logging:
     com.clouddeploy: INFO
     org.springframework.web: WARN
 
+app:
+  cors:
+    # Configure production frontend origin(s) via CORS_ALLOWED_ORIGINS env var
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:}
+

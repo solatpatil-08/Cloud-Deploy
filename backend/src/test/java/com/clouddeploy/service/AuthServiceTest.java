@@ -69,7 +69,8 @@ class AuthServiceTest {
         when(userRepository.existsByEmail(anyString())).thenReturn(false);
         when(passwordEncoder.encode(anyString())).thenReturn("encodedPassword");
         when(userRepository.save(any(User.class))).thenReturn(user);
-        when(tokenProvider.generateTokenFromUsername(anyString(), anyLong(), anyString())).thenReturn("mocked.jwt.token");
+        when(tokenProvider.generateTokenFromUsername(anyString(), anyLong(), anyString(), eq(Role.ROLE_USER)))
+                .thenReturn("mocked.jwt.token");
 
         AuthResponse response = authService.register(registerRequest);
 
@@ -80,6 +81,7 @@ class AuthServiceTest {
         assertEquals(Role.ROLE_USER, response.getRole());
 
         verify(userRepository, times(1)).save(any(User.class));
+        verify(tokenProvider, times(1)).generateTokenFromUsername("cloud_user", 10L, "cloud@example.com", Role.ROLE_USER);
     }
 
     @Test

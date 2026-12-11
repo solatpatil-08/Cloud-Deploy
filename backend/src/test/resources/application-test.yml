@@ -14,8 +14,10 @@ spring:
 
 app:
   jwt:
-    secret: 404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970
+    secret: test-only-hs256-jwt-signing-key-never-use-in-prod-64chars-0001
     expiration-ms: 3600000
+  cors:
+    allowed-origins: http://localhost:3000,http://localhost:5173
 
 management:
   endpoints:

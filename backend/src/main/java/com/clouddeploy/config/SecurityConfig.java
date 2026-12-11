@@ -2,6 +2,7 @@ package com.clouddeploy.config;
 
 import com.clouddeploy.security.JwtAuthenticationEntryPoint;
 import com.clouddeploy.security.JwtAuthenticationFilter;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -19,6 +20,7 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
+import java.util.Arrays;
 import java.util.List;
 
 @Configuration
@@ -28,11 +30,30 @@ public class SecurityConfig {
 
     private final JwtAuthenticationEntryPoint unauthorizedHandler;
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
+    private final List<String> allowedOrigins;
 
-    public SecurityConfig(JwtAuthenticationEntryPoint unauthorizedHandler,
-                          JwtAuthenticationFilter jwtAuthenticationFilter) {
+    public SecurityConfig(
+            JwtAuthenticationEntryPoint unauthorizedHandler,
+            JwtAuthenticationFilter jwtAuthenticationFilter,
+            @Value("${app.cors.allowed-origins:}") String allowedOriginsRaw) {
         this.unauthorizedHandler = unauthorizedHandler;
         this.jwtAuthenticationFilter = jwtAuthenticationFilter;
+        this.allowedOrigins = parseAndValidateOrigins(allowedOriginsRaw);
+    }
+
+    private List<String> parseAndValidateOrigins(String rawOrigins) {
+        if (rawOrigins == null || rawOrigins.isBlank()) {
+            return List.of();
+        }
+        List<String> parsed = Arrays.stream(rawOrigins.split(","))
+                .map(String::trim)
+                .filter(origin -> !origin.isEmpty())
+                .toList();
+        if (parsed.contains("*")) {
+            throw new IllegalStateException(
+                    "Wildcard CORS origin '*' is not permitted with allowCredentials=true. Configure explicit origins.");
+        }
+        return parsed;
     }
 
     @Bean
@@ -55,11 +76,11 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         // Public Authentication Endpoints
                         .requestMatchers("/api/v1/auth/**").permitAll()
-                        // Public Actuator Health & Prometheus Metrics
+                        // Internal Container Health & Prometheus Metrics (blocked externally by Nginx)
                         .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
                         .requestMatchers("/actuator/prometheus").permitAll()
                         .requestMatchers("/actuator/info").permitAll()
-                        // Block all other sensitive actuator paths
+                        // Restrict all other actuator paths to ADMIN role
                         .requestMatchers("/actuator/**").hasRole("ADMIN")
                         // Secure all application API endpoints
                         .requestMatchers("/api/v1/tasks/**").authenticated()
@@ -74,11 +95,11 @@ public class SecurityConfig {
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration configuration = new CorsConfiguration();
-        configuration.setAllowedOriginPatterns(List.of("*"));
+        configuration.setAllowedOrigins(allowedOrigins);
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Requested-With", "Accept"));
         configuration.setExposedHeaders(List.of("Authorization"));
-        configuration.setAllowCredentials(true);
+        configuration.setAllowCredentials(!allowedOrigins.isEmpty());
         configuration.setMaxAge(3600L);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
@@ -86,4 +107,3 @@ public class SecurityConfig {
         return source;
     }
 }
-
