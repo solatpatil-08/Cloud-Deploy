@@ -26,8 +26,10 @@ if [ -z "$AWS_ACCOUNT_ID" ]; then
     echo "Error: AWS_ACCOUNT_ID could not be resolved from STS. Set AWS_ACCOUNT_ID or authenticate AWS CLI." >&2
     exit 1
 fi
+AWS_LOGS_REGION="${AWS_LOGS_REGION:-$AWS_REGION}"
+ECR_REPO_NAME="${ECR_REPO_NAME:-clouddeploy-task-api}"
 ROLE_NAME="${ROLE_NAME:-CloudDeploy-EC2-Role}"
-POLICY_NAME="${POLICY_NAME:-CloudDeploy-Restricted}"
+POLICY_NAME="${POLICY_NAME:-CloudDeploy-EC2-Runtime-Policy}"
 RETENTION_DAYS=14
 
 # Colors for terminal output
@@ -90,7 +92,52 @@ POLICY_DOCUMENT=$(cat <<EOF
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "CloudWatchLogsDelivery",
+      "Sid": "ECRAuthToken",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:GetAuthorizationToken"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ECRPullApplicationImage",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:GetDownloadUrlForLayer",
+        "ecr:BatchGetImage"
+      ],
+      "Resource": "arn:aws:ecr:${AWS_REGION}:${AWS_ACCOUNT_ID}:repository/${ECR_REPO_NAME}"
+    },
+    {
+      "Sid": "SSMParameterStoreReadProdSecrets",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:GetParameters"
+      ],
+      "Resource": [
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/clouddeploy/prod/DB_PASSWORD",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/clouddeploy/prod/JWT_SECRET",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/clouddeploy/prod/GRAFANA_ADMIN_PASSWORD"
+      ]
+    },
+    {
+      "Sid": "KMSDecryptSSMSecureStrings",
+      "Effect": "Allow",
+      "Action": [
+        "kms:Decrypt"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:ViaService": "ssm.${AWS_REGION}.amazonaws.com",
+          "kms:CallerAccount": "${AWS_ACCOUNT_ID}"
+        }
+      }
+    },
+    {
+      "Sid": "CloudWatchLogsWriteServiceStreams",
       "Effect": "Allow",
       "Action": [
         "logs:CreateLogStream",
@@ -98,30 +145,13 @@ POLICY_DOCUMENT=$(cat <<EOF
         "logs:DescribeLogStreams"
       ],
       "Resource": [
-        "arn:aws:logs:${AWS_REGION}:${AWS_ACCOUNT_ID}:log-group:/clouddeploy/*",
-        "arn:aws:logs:${AWS_REGION}:${AWS_ACCOUNT_ID}:log-group:/clouddeploy/*:*"
+        "arn:aws:logs:${AWS_LOGS_REGION}:${AWS_ACCOUNT_ID}:log-group:/clouddeploy/api",
+        "arn:aws:logs:${AWS_LOGS_REGION}:${AWS_ACCOUNT_ID}:log-group:/clouddeploy/api:*",
+        "arn:aws:logs:${AWS_LOGS_REGION}:${AWS_ACCOUNT_ID}:log-group:/clouddeploy/nginx",
+        "arn:aws:logs:${AWS_LOGS_REGION}:${AWS_ACCOUNT_ID}:log-group:/clouddeploy/nginx:*",
+        "arn:aws:logs:${AWS_LOGS_REGION}:${AWS_ACCOUNT_ID}:log-group:/clouddeploy/postgres",
+        "arn:aws:logs:${AWS_LOGS_REGION}:${AWS_ACCOUNT_ID}:log-group:/clouddeploy/postgres:*"
       ]
-    },
-    {
-      "Sid": "SSMParameterStoreReadAccess",
-      "Effect": "Allow",
-      "Action": [
-        "ssm:GetParameter",
-        "ssm:GetParameters",
-        "ssm:GetParametersByPath"
-      ],
-      "Resource": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/clouddeploy/prod/*"
-    },
-    {
-      "Sid": "KMSDecryptForSSMSecrets",
-      "Effect": "Allow",
-      "Action": "kms:Decrypt",
-      "Resource": "*",
-      "Condition": {
-        "StringEquals": {
-          "kms:ViaService": "ssm.${AWS_REGION}.amazonaws.com"
-        }
-      }
     }
   ]
 }

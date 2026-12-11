@@ -73,7 +73,7 @@ This guide documents how to configure **zero-static-credential authentication** 
      "Version": "2012-10-17",
      "Statement": [
        {
-         "Sid": "GitHubActionsOIDCMainBranchTrust",
+         "Sid": "GitHubActionsOIDCProductionEnvironmentTrust",
          "Effect": "Allow",
          "Principal": {
            "Federated": "arn:aws:iam::<AWS_ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com"
@@ -82,14 +82,14 @@ This guide documents how to configure **zero-static-credential authentication** 
          "Condition": {
            "StringEquals": {
              "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-             "token.actions.githubusercontent.com:sub": "repo:solatpatil-08/Cloud-Deploy:ref:refs/heads/main"
+             "token.actions.githubusercontent.com:sub": "repo:solatpatil-08/Cloud-Deploy:environment:production"
            }
          }
        }
      ]
    }
    ```
-4. **Trust Restriction Guarantee:** Only workflow runs triggered from repository `solatpatil-08/Cloud-Deploy` on branch `refs/heads/main` can obtain credentials. Pull requests, forks, tags, and feature branches are denied.
+4. **Trust Restriction Guarantee:** Because the `deploy` job in [`.github/workflows/ci-cd.yml`](file:///c:/CloudDeploy/.github/workflows/ci-cd.yml) targets `environment: production`, GitHub emits the environment-scoped OIDC subject `repo:solatpatil-08/Cloud-Deploy:environment:production`. Restrict the GitHub `production` environment's deployment branch policy to `main` only so pull requests, forks, and feature branches cannot access the environment or obtain AWS credentials.
 
 ### Step 3.2: Attach GitHub Deployment Policy
 1. Skip managed policies (do **NOT** attach `AdministratorAccess` or `PowerUserAccess`), click **Next**.
@@ -172,7 +172,7 @@ aws ssm get-parameter --region <AWS_REGION> --name /clouddeploy/prod/DB_PASSWORD
 
 | Error / Symptom | Likely Cause | Resolution |
 | :--- | :--- | :--- |
-| **`Not authorized to perform sts:AssumeRoleWithWebIdentity`** in GitHub Actions | Workflow ran from a Pull Request, non-`main` branch, or mismatched OIDC `aud`/`sub`. | Ensure the workflow uses `id-token: write`, runs on `refs/heads/main` of `solatpatil-08/Cloud-Deploy`, and `token.actions.githubusercontent.com` OIDC provider exists in the same AWS account. |
+| **`Not authorized to perform sts:AssumeRoleWithWebIdentity`** in GitHub Actions | Workflow ran from a Pull Request, non-`main` branch, or mismatched OIDC `aud`/`sub`. | Ensure the workflow uses `id-token: write` inside `environment: production`, the `production` environment allows `main` only, `aws/iam/github-oidc-trust-policy.json` trusts `repo:solatpatil-08/Cloud-Deploy:environment:production`, and `token.actions.githubusercontent.com` OIDC provider exists in the same AWS account. |
 | **`AccessDeniedException` on `ssm:GetParameters` with `--with-decryption`** | Missing `kms:Decrypt` statement or wrong `kms:ViaService` region (`ssm.<AWS_REGION>.amazonaws.com`). | Confirm `<AWS_REGION>` matches between `SSMParameterStoreReadProdSecrets` and `KMSDecryptSSMSecureStrings` in `ec2-runtime-policy.json` (and parameter is `SecureString` encrypted with `alias/aws/ssm`). |
 | **`User ... is not authorized to perform: ssm:SendCommand on resource: ...:instance/...`** | EC2 instance lacks the `Name=CloudDeploy-Server` tag, or wrong `<AWS_REGION>`/`<AWS_ACCOUNT_ID>`. | Tag the EC2 instance with `Name = CloudDeploy-Server` or pin the exact instance ARN (`arn:aws:ec2:<AWS_REGION>:<AWS_ACCOUNT_ID>:instance/<EC2_INSTANCE_ID>`). |
 | **EC2 missing from Systems Manager Fleet Manager / Run Command** | `AmazonSSMManagedInstanceCore` not attached to EC2 instance profile, or outbound HTTPS (443) blocked. | Attach `AmazonSSMManagedInstanceCore` to `CloudDeploy-EC2-Role`, verify outbound port 443 in `CloudDeploy-SG`, and run `systemctl status amazon-ssm-agent`. |

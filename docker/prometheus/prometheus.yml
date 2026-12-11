@@ -44,3 +44,13 @@ scrape_configs:
         labels:
           service: 'prometheus-engine'
 
+  # 4. Optional Docker Container Metrics (Active when 'container-monitoring' profile is enabled)
+  - job_name: 'cadvisor'
+    metrics_path: '/metrics'
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    static_configs:
+      - targets: ['cadvisor:8080']
+        labels:
+          service: 'cadvisor'
+

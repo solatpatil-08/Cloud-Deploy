@@ -109,20 +109,24 @@ if [[ ",${COMPOSE_PROFILES:-}," == *",monitoring,"* ]]; then
     MONITORING_ENABLED=true
 fi
 
-if [ "$MONITORING_ENABLED" = true ] || docker ps -aq -f "name=^/clouddeploy-prod-prometheus$" | grep -q .; then
+if [ "$MONITORING_ENABLED" = true ] || [ -n "$(docker ps -aq -f "name=^/clouddeploy-prod-prometheus$")" ]; then
     check_container "clouddeploy-prod-prometheus" "healthy"
     check_container "clouddeploy-prod-grafana" "healthy"
-    if [ "$MONITORING_ENABLED" = true ] || docker ps -aq -f "name=^/clouddeploy-prod-node-exporter$" | grep -q .; then
+    if [ "$MONITORING_ENABLED" = true ] || [ -n "$(docker ps -aq -f "name=^/clouddeploy-prod-node-exporter$")" ]; then
         check_container "clouddeploy-prod-node-exporter" "none"
     fi
 else
     log "  Monitoring Stack: ${CYAN}[SKIP] 'monitoring' profile not enabled (core-only mode)${NC}"
 fi
 
+if [[ ",${COMPOSE_PROFILES:-}," == *",container-monitoring,"* ]] || [ -n "$(docker ps -aq -f "name=^/clouddeploy-prod-cadvisor$")" ]; then
+    check_container "clouddeploy-prod-cadvisor" "none"
+fi
+
 # 3. Application Health Probe (/health)
 log "\n${YELLOW}[3/4] Testing Application Public Health Endpoint...${NC}"
 HEALTH_RES=$(curl -s -m 5 "http://localhost/health" 2>/dev/null || echo "{}")
-if echo "$HEALTH_RES" | grep -q '"status":"UP"'; then
+if grep -q '"status":"UP"' <<<"$HEALTH_RES"; then
     log "  HTTP GET http://localhost/health: ${GREEN}[PASS] Status: UP${NC}"
 else
     log "  HTTP GET http://localhost/health: ${RED}[FAIL] Response: ${HEALTH_RES}${NC}"

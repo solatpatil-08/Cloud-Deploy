@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Generate Self-Signed SSL Certificate for Local & Staging HTTPS Testing
+# Generate Self-Signed SSL Certificate for LOCAL / STAGING Testing ONLY
+# WARNING: NEVER use self-signed certificates in production!
+# In production, provision CA-signed certificates (e.g., Let's Encrypt / Certbot)
+# at /opt/clouddeploy/docker/nginx/ssl/fullchain.pem and privkey.pem, uncomment
+# the TLS server block in docker/nginx/conf.d/app.conf, and enable port 443 in compose.
 # ==============================================================================
 set -euo pipefail
 

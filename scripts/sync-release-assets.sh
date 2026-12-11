@@ -126,7 +126,7 @@ for req_dir in "${REQUIRED_DIRS[@]}"; do
 done
 
 # Guard against any secrets ever existing in staged files to copy
-if find "${SOURCE_ROOT}/docker" "${SOURCE_ROOT}/scripts" -maxdepth 4 \( -name ".env*" -o -name "*.pem" -o -name "*.key" \) | grep -q .; then
+if [ -n "$(find "${SOURCE_ROOT}/docker" "${SOURCE_ROOT}/scripts" -maxdepth 4 \( -name ".env*" -o -name "*.pem" -o -name "*.key" \))" ]; then
     echo -e "${YELLOW}--> Stripping any .env/key/pem artifacts from staging directories...${NC}"
     find "${SOURCE_ROOT}/docker" "${SOURCE_ROOT}/scripts" \( -name ".env*" -o -name "*.pem" -o -name "*.key" \) -delete
 fi

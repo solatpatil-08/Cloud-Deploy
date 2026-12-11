@@ -31,14 +31,14 @@ TARGETS_JSON=$(curl -s http://127.0.0.1:9090/api/v1/targets)
 echo "Active targets response:"
 echo "$TARGETS_JSON" | grep -o '"job":"[^"]*"' || true
 
-if echo "$TARGETS_JSON" | grep -q '"job":"spring-boot-app"'; then
+if grep -q '"job":"spring-boot-app"' <<<"$TARGETS_JSON"; then
     echo -e "${GREEN}[PASS] Scrape target 'spring-boot-app' is registered.${NC}"
 else
     echo -e "${RED}[FAIL] Scrape target 'spring-boot-app' is missing!${NC}"
     exit 1
 fi
 
-if echo "$TARGETS_JSON" | grep -q '"job":"node-exporter"'; then
+if grep -q '"job":"node-exporter"' <<<"$TARGETS_JSON"; then
     echo -e "${GREEN}[PASS] Scrape target 'node-exporter' is registered.${NC}"
 else
     echo -e "${RED}[FAIL] Scrape target 'node-exporter' is missing!${NC}"
@@ -51,7 +51,7 @@ QUERY_RES=$(curl -s -G --data-urlencode "query=up{job=\"spring-boot-app\"}" http
 echo "PromQL result for up{job='spring-boot-app'}:"
 echo "$QUERY_RES"
 
-if echo "$QUERY_RES" | grep -q '"result":\[{'; then
+if grep -q '"result":\[{' <<<"$QUERY_RES"; then
     echo -e "${GREEN}[PASS] Spring Boot metrics successfully collected by Prometheus!${NC}"
 else
     echo -e "${RED}[FAIL] No metric samples returned for Spring Boot application.${NC}"
@@ -62,7 +62,7 @@ echo -e "\n${YELLOW}[Test 4] Querying Grafana API health endpoint...${NC}"
 GRAFANA_HEALTH=$(curl -s http://127.0.0.1:3000/api/health)
 echo "Grafana Health: $GRAFANA_HEALTH"
 
-if echo "$GRAFANA_HEALTH" | grep -q '"database": "ok"'; then
+if grep -q '"database": "ok"' <<<"$GRAFANA_HEALTH"; then
     echo -e "${GREEN}[PASS] Grafana engine and database are operational.${NC}"
 else
     echo -e "${RED}[FAIL] Grafana health did not return ok.${NC}"

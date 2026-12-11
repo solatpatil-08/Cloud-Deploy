@@ -44,7 +44,7 @@ Resources:
       RepositoryName: clouddeploy-task-api
       ImageScanningConfiguration:
         ScanOnPush: true
-      ImageTagMutability: MUTABLE
+      ImageTagMutability: IMMUTABLE
       EncryptionConfiguration:
         EncryptionType: AES256
       LifecyclePolicy:
@@ -159,7 +159,7 @@ Resources:
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
       Policies:
-        - PolicyName: CloudDeploy-EC2-Policy
+        - PolicyName: CloudDeploy-EC2-Runtime-Policy
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
@@ -168,30 +168,23 @@ Resources:
                 Action:
                   - ecr:GetAuthorizationToken
                 Resource: '*'
-              - Sid: ECRPullImageLayers
+              - Sid: ECRPullApplicationImage
                 Effect: Allow
                 Action:
                   - ecr:BatchCheckLayerAvailability
                   - ecr:GetDownloadUrlForLayer
                   - ecr:BatchGetImage
                 Resource: !Sub 'arn:aws:ecr:${AWS::Region}:${AWS::AccountId}:repository/clouddeploy-task-api'
-              - Sid: CloudWatchLogsWrite
-                Effect: Allow
-                Action:
-                  - logs:CreateLogStream
-                  - logs:PutLogEvents
-                  - logs:DescribeLogStreams
-                Resource:
-                  - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/clouddeploy/*'
-                  - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/clouddeploy/*:*'
-              - Sid: SSMParameterStoreRead
+              - Sid: SSMParameterStoreReadProdSecrets
                 Effect: Allow
                 Action:
                   - ssm:GetParameter
                   - ssm:GetParameters
-                  - ssm:GetParametersByPath
-                Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/clouddeploy/prod/*'
-              - Sid: KMSDecryptSSMSecrets
+                Resource:
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/clouddeploy/prod/DB_PASSWORD'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/clouddeploy/prod/JWT_SECRET'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/clouddeploy/prod/GRAFANA_ADMIN_PASSWORD'
+              - Sid: KMSDecryptSSMSecureStrings
                 Effect: Allow
                 Action:
                   - kms:Decrypt
@@ -199,6 +192,20 @@ Resources:
                 Condition:
                   StringEquals:
                     kms:ViaService: !Sub 'ssm.${AWS::Region}.amazonaws.com'
+                    kms:CallerAccount: !Ref AWS::AccountId
+              - Sid: CloudWatchLogsWriteServiceStreams
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                Resource:
+                  - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/clouddeploy/api'
+                  - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/clouddeploy/api:*'
+                  - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/clouddeploy/nginx'
+                  - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/clouddeploy/nginx:*'
+                  - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/clouddeploy/postgres'
+                  - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/clouddeploy/postgres:*'
       Tags:
         - Key: Name
           Value: CloudDeploy-EC2-Role

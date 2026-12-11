@@ -166,6 +166,10 @@ if [[ ",${COMPOSE_PROFILES}," == *",monitoring,"* ]]; then
     echo -e "  Starting optional monitoring stack (COMPOSE_PROFILES=${COMPOSE_PROFILES})..."
     docker compose "${COMPOSE_ARGS[@]}" up -d prometheus grafana node-exporter
 fi
+if [[ ",${COMPOSE_PROFILES}," == *",container-monitoring,"* ]]; then
+    echo -e "  Starting optional cAdvisor container metrics exporter..."
+    docker compose "${COMPOSE_ARGS[@]}" up -d cadvisor
+fi
 
 # Recreate app with new image tag and ensure Nginx proxy is active
 docker compose "${COMPOSE_ARGS[@]}" up -d --no-deps app
@@ -185,7 +189,7 @@ while [ $ELAPSED -lt $TIMEOUT ]; do
             break
         fi
     else
-        if curl -sf -m 5 "http://localhost/health" 2>/dev/null | grep -q '"status":"UP"'; then
+        if grep -q '"status":"UP"' <<<"$(curl -sf -m 5 "http://localhost/health" 2>/dev/null || true)"; then
             DEPLOY_SUCCESS=true
             break
         fi

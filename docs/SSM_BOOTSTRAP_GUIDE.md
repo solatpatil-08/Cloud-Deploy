@@ -151,6 +151,9 @@ cd /opt/clouddeploy
 | **2 GiB Standard + Monitoring** | `COMPOSE_PROFILES=monitoring`<br>`LOW_MEMORY_MODE=false` | ~1.5 GiB container cap | `COMPOSE_PROFILES=monitoring docker compose -f compose.prod.yaml up -d` |
 | **Low-Memory + Monitoring** | `COMPOSE_PROFILES=monitoring`<br>`LOW_MEMORY_MODE=true` | ~1.1 GiB container cap | `COMPOSE_PROFILES=monitoring docker compose -f compose.prod.yaml -f compose.prod.low-mem.yaml up -d` |
 | **Low-Memory Core Only** | `COMPOSE_PROFILES=`<br>`LOW_MEMORY_MODE=true` | ~750 MiB container cap | `docker compose -f compose.prod.yaml -f compose.prod.low-mem.yaml up -d` |
+| **Optional Container Exporter** | `COMPOSE_PROFILES=monitoring,container-monitoring`<br>`LOW_MEMORY_MODE=false` | +128 MiB cAdvisor cap (~1.66 GiB total) | `COMPOSE_PROFILES=monitoring,container-monitoring docker compose -f compose.prod.yaml up -d` |
+
+> **HTTPS / TLS Certificate Notice:** Port `443` is disabled by default in `compose.prod.yaml`. To activate HTTPS in production, provision valid CA-signed certificates (e.g., Let's Encrypt) in `/opt/clouddeploy/docker/nginx/ssl/` (never use self-signed certs in production), uncomment the `443 ssl` server block in `docker/nginx/conf.d/app.conf`, and uncomment `- "${HTTPS_PORT:-443}:443"` in `compose.prod.yaml`.
 
 ---
 

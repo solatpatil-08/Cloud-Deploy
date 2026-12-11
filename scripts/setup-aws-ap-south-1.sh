@@ -21,9 +21,10 @@ if [ -z "$AWS_REGION" ]; then
     echo "Error: AWS_REGION must be set or configured in AWS CLI profile." >&2
     exit 1
 fi
+AWS_LOGS_REGION="${AWS_LOGS_REGION:-$AWS_REGION}"
 ROLE_NAME="${ROLE_NAME:-CloudDeploy-EC2-Role}"
 INSTANCE_PROFILE_NAME="${INSTANCE_PROFILE_NAME:-CloudDeploy-EC2-InstanceProfile}"
-POLICY_NAME="${POLICY_NAME:-CloudDeploy-EC2-Policy}"
+POLICY_NAME="${POLICY_NAME:-CloudDeploy-EC2-Runtime-Policy}"
 SG_NAME="${SG_NAME:-CloudDeploy-SG}"
 ECR_REPO_NAME="${ECR_REPO_NAME:-clouddeploy-task-api}"
 RETENTION_DAYS=14
@@ -65,7 +66,7 @@ else
         --region "$AWS_REGION" \
         --repository-name "$ECR_REPO_NAME" \
         --image-scanning-configuration scanOnPush=true \
-        --image-tag-mutability MUTABLE \
+        --image-tag-mutability IMMUTABLE \
         --encryption-configuration encryptionType=AES256
     echo -e "  ${GREEN}ECR repository created successfully.${NC}"
 fi
@@ -222,7 +223,7 @@ LEAST_PRIVILEGE_POLICY=$(cat <<EOF
       "Resource": "*"
     },
     {
-      "Sid": "ECRPullImageLayers",
+      "Sid": "ECRPullApplicationImage",
       "Effect": "Allow",
       "Action": [
         "ecr:BatchCheckLayerAvailability",
@@ -232,30 +233,20 @@ LEAST_PRIVILEGE_POLICY=$(cat <<EOF
       "Resource": "arn:aws:ecr:${AWS_REGION}:${AWS_ACCOUNT_ID}:repository/${ECR_REPO_NAME}"
     },
     {
-      "Sid": "CloudWatchLogsWrite",
-      "Effect": "Allow",
-      "Action": [
-        "logs:CreateLogStream",
-        "logs:PutLogEvents",
-        "logs:DescribeLogStreams"
-      ],
-      "Resource": [
-        "arn:aws:logs:${AWS_REGION}:${AWS_ACCOUNT_ID}:log-group:/clouddeploy/*",
-        "arn:aws:logs:${AWS_REGION}:${AWS_ACCOUNT_ID}:log-group:/clouddeploy/*:*"
-      ]
-    },
-    {
-      "Sid": "SSMParameterStoreRead",
+      "Sid": "SSMParameterStoreReadProdSecrets",
       "Effect": "Allow",
       "Action": [
         "ssm:GetParameter",
-        "ssm:GetParameters",
-        "ssm:GetParametersByPath"
+        "ssm:GetParameters"
       ],
-      "Resource": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/clouddeploy/prod/*"
+      "Resource": [
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/clouddeploy/prod/DB_PASSWORD",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/clouddeploy/prod/JWT_SECRET",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/clouddeploy/prod/GRAFANA_ADMIN_PASSWORD"
+      ]
     },
     {
-      "Sid": "KMSDecryptSSMSecrets",
+      "Sid": "KMSDecryptSSMSecureStrings",
       "Effect": "Allow",
       "Action": [
         "kms:Decrypt"
@@ -263,9 +254,27 @@ LEAST_PRIVILEGE_POLICY=$(cat <<EOF
       "Resource": "*",
       "Condition": {
         "StringEquals": {
-          "kms:ViaService": "ssm.${AWS_REGION}.amazonaws.com"
+          "kms:ViaService": "ssm.${AWS_REGION}.amazonaws.com",
+          "kms:CallerAccount": "${AWS_ACCOUNT_ID}"
         }
       }
+    },
+    {
+      "Sid": "CloudWatchLogsWriteServiceStreams",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents",
+        "logs:DescribeLogStreams"
+      ],
+      "Resource": [
+        "arn:aws:logs:${AWS_LOGS_REGION}:${AWS_ACCOUNT_ID}:log-group:/clouddeploy/api",
+        "arn:aws:logs:${AWS_LOGS_REGION}:${AWS_ACCOUNT_ID}:log-group:/clouddeploy/api:*",
+        "arn:aws:logs:${AWS_LOGS_REGION}:${AWS_ACCOUNT_ID}:log-group:/clouddeploy/nginx",
+        "arn:aws:logs:${AWS_LOGS_REGION}:${AWS_ACCOUNT_ID}:log-group:/clouddeploy/nginx:*",
+        "arn:aws:logs:${AWS_LOGS_REGION}:${AWS_ACCOUNT_ID}:log-group:/clouddeploy/postgres",
+        "arn:aws:logs:${AWS_LOGS_REGION}:${AWS_ACCOUNT_ID}:log-group:/clouddeploy/postgres:*"
+      ]
     }
   ]
 }
