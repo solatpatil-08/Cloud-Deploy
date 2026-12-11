@@ -32,21 +32,20 @@ CloudDeploy is an industry-grade deployment platform featuring a containerized S
 * Flyway migrations with database indexes.
 
 ### Phase 3: Containerization & Compose Orchestration
-* Production multi-stage `Dockerfile` (`maven:3.9-eclipse-temurin-21-alpine` $\to$ `eclipse-temurin:21-jre-alpine`).
+* Single canonical multi-stage root [`Dockerfile`](Dockerfile) (`maven:3.9-eclipse-temurin-21-alpine` -> `eclipse-temurin:21-jre-alpine`).
+* Canonical Maven project under `backend/` with Maven Wrapper (`backend/mvnw`, `backend/mvnw.cmd`).
 * Hardened execution under unprivileged `appuser:appgroup`.
-* `compose.yaml` (local dev) and `compose.prod.yaml` (ECR image deployment with data preservation).
+* `compose.yaml` (local dev), `compose.prod.yaml` (2 GiB EC2 tuned ECR rollout), and `compose.prod.low-mem.yaml` (override).
 
 ### Phase 4: Nginx Reverse Proxy & Security Perimeter
-* Front-facing reverse proxy exposing ports 80/443.
-* Strict rate limiting (5 req/s on auth, 20 req/s on API).
-* Public access to `/actuator/*` strictly blocked with HTTP 403 Forbidden.
-* Internal health probe mapped to `/health`.
-* Modern TLSv1.2 & TLSv1.3 configuration snippets ready for SSL certificate activation.
+* Front-facing reverse proxy exposing HTTP port 80 (port 443 disabled in Compose until valid CA-signed TLS certificates are provisioned).
+* Strict rate limiting (5 req/s on auth, 20 req/s on API) and explicit externalized `CORS_ALLOWED_ORIGINS`.
+* Public access to `/actuator/*` strictly blocked with HTTP 403 Forbidden; internal health probe mapped to `/health`.
+* Modern TLSv1.2 & TLSv1.3 configuration snippets ready in `docker/nginx/snippets/ssl-params.conf` (never use self-signed certs in production).
 
 ### Phase 5: Observability Stack (Prometheus, Grafana & Node Exporter)
-* **Prometheus:** 10s scraping of Spring Boot Actuator, 15s of Node Exporter, 15-day persistent retention.
-* **Grafana:** Automated datasource and dashboard provisioning.
-* **16 Monitoring Panels:** Application uptime, request rates, HTTP status codes, latency, JVM heap/CPU/threads, GC pause time, EC2 host CPU, memory, disk, and load.
+* **Prometheus:** 10s scraping of Spring Boot Actuator (`http_server_requests_seconds_bucket` histograms), 15s of Node Exporter, optional 30s cAdvisor (`container-monitoring` profile).
+* **Grafana:** Automated datasource & dashboard provisioning (`uid: clouddeploy-observability`) with 95th-percentile latency (`histogram_quantile`), JVM, and host panels.
 * **Security Posture:** Ports bound to loopback `127.0.0.1` (no public exposure); secure access via AWS SSM port forwarding.
 
 ---
@@ -74,22 +73,42 @@ CloudDeploy is an industry-grade deployment platform featuring a containerized S
 ## 💻 Local Quickstart with Docker Compose
 
 ```bash
-# 1. Clone repository
-git clone https://github.com/solatpatil-08/Cloud-Deploy.git
-cd Cloud-Deploy
+# 1. Run backend unit & integration tests with Maven Wrapper
+cd backend
+./mvnw clean verify        # Linux/macOS
+.\mvnw.cmd clean verify    # Windows PowerShell
+cd ..
 
-# 2. Setup environment variables (never commit .env!)
-cp .env.example .env
-# Populate DB_PASSWORD, JWT_SECRET, GRAFANA_ADMIN_PASSWORD, AWS_REGION, AWS_LOGS_REGION in .env
+# 2. Verify local Docker Compose stack (automatically generates random .env secrets if missing)
+bash scripts/verify-local-compose.sh       # Linux/macOS
+.\scripts\verify-local-compose.ps1         # Windows PowerShell
 
-# 3. Start containers
-docker compose up -d
+# 3. Optional: Enable cAdvisor Docker container metrics (+128 MiB limit, disabled in low-mem mode)
+# COMPOSE_PROFILES=monitoring,container-monitoring docker compose up -d
 
-# 4. Generate sample traffic
+# 4. Generate sample traffic & validate monitoring
 bash scripts/generate-traffic.sh 15        # Linux/macOS
 .\scripts\generate-traffic.ps1 -Cycles 15  # Windows PowerShell
 
 # 5. Access Grafana Dashboards
 # URL: http://localhost:3000
-# Credentials: GRAFANA_ADMIN_USER / GRAFANA_ADMIN_PASSWORD from your .env
+# Credentials: GRAFANA_ADMIN_USER / GRAFANA_ADMIN_PASSWORD from your untracked .env
 ```
+
+---
+
+## HTTPS / TLS Activation (Production)
+
+Host port `443` is intentionally disabled in `compose.yaml` and `compose.prod.yaml` until valid CA-signed certificates (e.g., Let's Encrypt / Certbot) are provisioned:
+
+1. Obtain valid certificates (`fullchain.pem`, `privkey.pem`) under `docker/nginx/ssl/` (**never** use `generate-self-signed.sh` certificates for production).
+2. Uncomment the `server { listen 443 ssl; ... }` block in [`docker/nginx/conf.d/app.conf`](docker/nginx/conf.d/app.conf).
+3. Uncomment `- "${HTTPS_PORT:-443}:443"` in [`compose.prod.yaml`](compose.prod.yaml) and reload Nginx.
+
+---
+
+## Credential Hygiene & Rotation Policy
+
+If any environment ever used earlier placeholder passwords or JWT hex strings committed in pre-remediation Git history (`23fc5a7`, `4c2e1fc`, `9b7c1e1`, `67ed27c`, `0eadaed`), treat them as compromised:
+1. Rotate `/clouddeploy/prod/DB_PASSWORD` (update PostgreSQL role + SSM SecureString), `/clouddeploy/prod/JWT_SECRET` (`openssl rand -hex 32`), and `/clouddeploy/prod/GRAFANA_ADMIN_PASSWORD` in SSM Parameter Store.
+2. Re-sync EC2 runtime secrets via `scripts/fetch-ssm-secrets.sh` and recreate containers.
