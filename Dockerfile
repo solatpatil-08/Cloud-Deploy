@@ -11,8 +11,8 @@ WORKDIR /build
 COPY pom.xml .
 COPY backend/pom.xml ./backend/
 
-# Resolve dependencies
-RUN mvn dependency:go-offline -B -f backend/pom.xml || true
+# Resolve dependencies cleanly (fail build if Maven dependencies cannot be fetched)
+RUN mvn dependency:go-offline -B -f backend/pom.xml
 
 # Copy source code
 COPY backend/src ./backend/src

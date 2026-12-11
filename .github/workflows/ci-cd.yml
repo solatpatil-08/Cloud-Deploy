@@ -52,16 +52,20 @@ jobs:
           cache-dependency-path: ${{ env.BACKEND_POM }}
 
       - name: Build application
-        run: mvn clean test-compile -B -f "${{ env.BACKEND_POM }}"
+        working-directory: backend
+        run: ./mvnw clean test-compile -B
 
       - name: Run unit tests
-        run: mvn test -B -Dtest="JwtTokenProviderTest,AuthServiceTest,TaskServiceTest" -f "${{ env.BACKEND_POM }}"
+        working-directory: backend
+        run: ./mvnw test -B -Dtest="JwtTokenProviderTest,AuthServiceTest,TaskServiceTest"
 
       - name: Run integration tests & Maven verify
-        run: mvn verify -B -Dtest="CloudDeployApplicationIntegrationTest" -f "${{ env.BACKEND_POM }}"
+        working-directory: backend
+        run: ./mvnw verify -B -Dtest="CloudDeployApplicationIntegrationTest"
 
       - name: Package production JAR
-        run: mvn package -DskipTests -B -f "${{ env.BACKEND_POM }}"
+        working-directory: backend
+        run: ./mvnw package -DskipTests -B
 
       - name: Upload Surefire test reports
         if: always()
